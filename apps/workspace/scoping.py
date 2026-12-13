@@ -60,6 +60,10 @@ class ByEnrollment(WorkspaceManager):
     workspace_path = 'enrollment__lead__workspace'
 
 
+class ByTraining(WorkspaceManager):
+    workspace_path = 'training__lead__workspace'
+
+
 class ByPaymentPlan(WorkspaceManager):
     workspace_path = 'plan__enrollment__lead__workspace'
 

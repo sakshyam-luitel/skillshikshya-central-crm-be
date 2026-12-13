@@ -1012,6 +1012,8 @@ def remove_payment_account(account, *, move_to, user):
     for payment in Payment.objects.filter(account=account).order_by('pk'):
         change_payment_account(payment, account=move_to, reason=reason, user=user)
         moved += 1
+    # B2B: money received for trainings.
+    moved += account.training_payments.update(account=move_to)
     account.delete()
     return moved
 

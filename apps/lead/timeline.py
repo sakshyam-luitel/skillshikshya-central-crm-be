@@ -13,17 +13,21 @@ call_recording is the call's id when the call has a recording (played at
 calls/{id}/recording/). email is the id of an email to the lead (shown at
 leads/{id}/emails/{email}/).
 """
+from datetime import datetime, time
+
+from django.utils import timezone
+
 from apps.global_config.models import EmailLog
 from apps.invoices.models import Invoice
-from apps.lead import contacts
+from apps.lead import b2b_history, contacts
 from apps.lead.models import (
     EnquiryStageChange, EnrollmentHistory, FollowUp, LeadActivity, LeadCall, LeadChange,
-    LeadDocument, Payment, ReminderLog, VoiceNote,
+    LeadDocument, Payment, ReminderLog, TrainingPayment, Visit, VoiceNote,
 )
 
 KINDS = [
     'lead', 'enquiry', 'call', 'note', 'follow_up', 'voice_note', 'enrollment', 'batch',
-    'money', 'teams', 'reminder', 'document', 'email', 'contact',
+    'money', 'teams', 'reminder', 'document', 'email', 'contact', 'visit', 'training',
 ]
 
 Action = EnrollmentHistory.Action
@@ -67,6 +71,9 @@ KIND_RIGHTS = {
     'email': 'lead.view_lead',
     # A B2B organization's contact people added, edited or removed.
     'contact': 'lead.view_lead',
+    # A B2B organization's visits, and the trainings sold to it.
+    'visit': 'lead.view_visit',
+    'training': 'lead.view_training',
 }
 assert set(KIND_RIGHTS) == set(KINDS)
 
@@ -227,6 +234,87 @@ def _contact_items(changes):
     return items
 
 
+def _midday(day):
+    """A date as a time to sort by: midday that day, Nepal time."""
+    return timezone.make_aware(datetime.combine(day, time(12)))
+
+
+def _b2b_items(changes, kind, titles, labels):
+    """History rows of visits, trainings or training payments (apps.lead.b2b_history):
+    removed (and added, when `titles` has it) one item each, the edits of one
+    save as one item with each field changed, old and new. `changes` come newest first."""
+    items, group, first = [], None, None
+    for c in changes:
+        name, sep, label = c.note.rpartition(b2b_history.SEP)
+        if not (sep and label in labels):
+            title = titles.get(c.to_value)
+            if title:
+                items.append(_item(kind, f'change-{c.pk}', c.created_at, title, detail=c.note, by=_name(c.changed_by)))
+            group = None
+            continue
+        same = (
+            group is not None and group['detail'] == name and c.changed_by_id == first.changed_by_id
+            and abs((first.created_at - c.created_at).total_seconds()) < 2
+        )
+        if not same:
+            first = c
+            group = _item(
+                kind, f'change-{c.pk}', c.created_at, titles['edited'],
+                detail=name, by=_name(c.changed_by), before={}, after={},
+            )
+            items.append(group)
+        group['before'][label] = c.from_value
+        group['after'][label] = c.to_value
+    return items
+
+
+VISIT_TITLES = {b2b_history.REMOVED: 'Visit removed', 'edited': 'Visit edited'}
+TRAINING_TITLES = {
+    b2b_history.ADDED: 'Training added', b2b_history.REMOVED: 'Training removed', 'edited': 'Training edited',
+}
+PAYMENT_TITLES = {b2b_history.REMOVED: 'Payment removed', 'edited': 'Payment edited'}
+B2B_CHANGES = {
+    LeadChange.Field.VISIT: ('visit', VISIT_TITLES, set(b2b_history.VISIT_FIELDS.values())),
+    LeadChange.Field.TRAINING: ('training', TRAINING_TITLES, set(b2b_history.TRAINING_FIELDS.values())),
+    LeadChange.Field.TRAINING_PAYMENT: ('money', PAYMENT_TITLES, set(b2b_history.PAYMENT_FIELDS.values())),
+}
+
+
+def _visit_items(lead):
+    """One item per visit, on its date: what kind, the notes, and the rest in `after`."""
+    visits = Visit.objects.filter(lead=lead).select_related('contact', 'training', 'created_by').prefetch_related(
+        'team', 'riders',
+    )
+    items = []
+    for v in visits:
+        items.append(_item(
+            'visit', v.pk, _midday(v.date), v.get_kind_display(), detail=v.notes, by=_name(v.created_by),
+            after={
+                'Date': v.date.isoformat(),
+                'Kind': v.get_kind_display(),
+                'Mode': v.get_mode_display(),
+                'Met': v.contact.name if v.contact_id else v.met,
+                'Team': ', '.join(sorted(u.name for u in v.team.all())),
+                'Ride': ', '.join(sorted(u.name for u in v.riders.all())),
+                'Training': v.training.title if v.training_id else '',
+            },
+        ))
+    return items
+
+
+def _training_payment_items(lead):
+    payments = TrainingPayment.objects.filter(training__lead=lead).select_related('training', 'account', 'created_by')
+    return [
+        _item(
+            'money', f'training-payment-{p.pk}', _midday(p.date), 'Payment received',
+            detail=_join(p.training.title, p.account.name if p.account_id else '', p.reference,
+                         f'TDS {p.tds:,.2f}' if p.tds else ''),
+            by=_name(p.created_by), amount=str(p.amount),
+        )
+        for p in payments
+    ]
+
+
 def lead_timeline(lead):
     items = [
         _item(
@@ -241,12 +329,16 @@ def lead_timeline(lead):
     ]
 
     edits, contact_changes = [], []
+    b2b_changes = {field: [] for field in B2B_CHANGES}
     for c in LeadChange.objects.filter(lead=lead).select_related('changed_by'):
         if c.field in EDIT_TITLES:
             edits.append(c)
             continue
         if c.field == LeadChange.Field.CONTACT:
             contact_changes.append(c)
+            continue
+        if c.field in b2b_changes:
+            b2b_changes[c.field].append(c)
             continue
         if c.field == LeadChange.Field.BIN:
             by = _name(c.changed_by)
@@ -305,6 +397,10 @@ def lead_timeline(lead):
         ))
     items.extend(_edit_items(edits))
     items.extend(_contact_items(contact_changes))
+    for field, (kind, titles, labels) in B2B_CHANGES.items():
+        items.extend(_b2b_items(b2b_changes[field], kind, titles, labels))
+    items.extend(_visit_items(lead))
+    items.extend(_training_payment_items(lead))
 
     for e in lead.course_interests.select_related('course', 'created_by', 'source'):
         items.append(_item(

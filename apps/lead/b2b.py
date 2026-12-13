@@ -9,10 +9,17 @@ name_matches finds organizations with a name like a typed one, so the same
 college isn't added twice.
 """
 import unicodedata
+from decimal import Decimal
 
 from django.db.models import Max
 
 SLUG = 'b2b'
+
+# Training money (apps.lead.b2b_money).
+VAT_PERCENT = Decimal('13')
+DEFAULT_TDS_PERCENT = Decimal('1.5')
+# An in-house mentor's hour when the mentor has no rate of their own.
+IN_HOUSE_HOURLY_RATE = Decimal('800')
 
 SECTORS = [
     'College', '+2 College', 'Technical college', 'Tech company', 'Company', 'Corporate house',

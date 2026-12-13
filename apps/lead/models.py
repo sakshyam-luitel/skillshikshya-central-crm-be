@@ -10,7 +10,9 @@ from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Lower
 from django.utils import timezone
 from apps.workspace.context import workspace_for_new_row, workspace_or_default
-from apps.workspace.scoping import ByEnquiry, ByEnrollment, ByLead, ByPaymentPlan, WorkspaceManager, workspace_field
+from apps.workspace.scoping import (
+    ByEnquiry, ByEnrollment, ByLead, ByPaymentPlan, ByTraining, WorkspaceManager, workspace_field,
+)
 
 
 class LearningMode(models.Model):
@@ -577,6 +579,14 @@ class LeadChange(models.Model):
         # removed (note the name, to_value 'Added' or 'Removed'), or edited
         # (note '<name> · <field>', from and to the values as shown).
         CONTACT = 'contact', 'Contact person'
+        # B2B (apps.lead.b2b_history): a visit, a training or a payment received
+        # for a training, added (to_value 'Added'), removed (to_value
+        # 'Removed') or edited (note '<what> · <field>', from and to the values
+        # as shown). note is the visit's '<date> · <kind>', the training's title,
+        # or the payment's '<training title> · <amount>'.
+        VISIT = 'visit', 'Visit'
+        TRAINING = 'training', 'Training'
+        TRAINING_PAYMENT = 'tr_payment', 'Training payment'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)
@@ -1980,3 +1990,202 @@ class LeadExport(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValidationError('An export record cannot be deleted.')
+
+
+# ------------------------------------------------------------------ B2B part 2
+#
+# The B2B team's sheets join on the organization (the lead): calls, then a
+# proposal email, then visits (meeting, workshop, MOU), then a training sold
+# to it, the money received for it and what its mentors cost. Visits of kind
+# workshop or training are sessions of a training. Amounts are worked out in
+# apps.lead.b2b_money.
+
+
+class Mentor(models.Model):
+    """Someone who teaches a training: an outside mentor paid a fee, or a team
+    member (in_house) whose time is counted at an hourly rate."""
+
+    workspace = workspace_field()
+    objects = WorkspaceManager()
+
+    name = models.CharField(max_length=255)
+    phone = models.CharField(max_length=50, blank=True, default='')
+    email = models.EmailField(blank=True, default='')
+    # What they teach, as typed: "UI/UX, Figma".
+    courses = models.TextField(blank=True, default='')
+    in_house = models.BooleanField(default=False)
+    # The team member, when the mentor is one.
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    # Blank: apps.lead.b2b.IN_HOUSE_HOURLY_RATE for an in-house mentor.
+    hourly_rate = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    notes = models.TextField(blank=True, default='')
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'lead_mentors'
+        ordering = ['name', 'id']
+
+    def __str__(self):
+        return self.name
+
+
+class Training(models.Model):
+    """A training or workshop sold to a B2B organization: what, how long, the
+    price and how VAT and TDS apply. Money received is TrainingPayment; what
+    the mentors cost is MentorCost."""
+
+    objects = ByLead()
+
+    class Vat(models.TextChoices):
+        NONE = 'none', 'No VAT'
+        INCLUDED = 'included', 'VAT included'
+        EXCLUDED = 'excluded', 'VAT added'
+
+    class Status(models.TextChoices):
+        PROPOSED = 'proposed', 'Proposed'
+        CONFIRMED = 'confirmed', 'Confirmed'
+        RUNNING = 'running', 'Running'
+        COMPLETED = 'completed', 'Completed'
+        CANCELLED = 'cancelled', 'Cancelled'
+
+    lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='trainings')
+    title = models.CharField(max_length=255)
+    hours = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
+    days = models.PositiveSmallIntegerField(null=True, blank=True)
+    # The price as agreed; `vat` says whether VAT is in it or added on top.
+    amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    vat = models.CharField(max_length=10, choices=Vat.choices, default=Vat.EXCLUDED)
+    tds_percent = models.DecimalField(max_digits=4, decimal_places=2, default=Decimal('1.5'))
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.CONFIRMED)
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    contact = models.ForeignKey(
+        'LeadContact', on_delete=models.SET_NULL, null=True, blank=True, related_name='trainings',
+    )
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    notes = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lead_trainings'
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return self.title
+
+
+class TrainingPayment(models.Model):
+    """Money received for a training: `amount` in hand, `tds` held back by the
+    organization (both count towards what it owes)."""
+
+    objects = ByTraining()
+
+    training = models.ForeignKey(Training, on_delete=models.CASCADE, related_name='payments')
+    date = models.DateField()
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    tds = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    account = models.ForeignKey(
+        PaymentAccount, on_delete=models.PROTECT, null=True, blank=True, related_name='training_payments',
+    )
+    reference = models.CharField(max_length=100, blank=True, default='')
+    note = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'lead_training_payments'
+        ordering = ['date', 'id']
+
+
+class MentorCost(models.Model):
+    """What a mentor costs for (part of) a training: the fee paid to an outside
+    mentor, fuel, and for an in-house mentor their hours at the hourly rate."""
+
+    objects = ByTraining()
+
+    class Status(models.TextChoices):
+        TO_PAY = 'to_pay', 'To pay'
+        PAID = 'paid', 'Paid'
+
+    training = models.ForeignKey(Training, on_delete=models.CASCADE, related_name='mentor_costs')
+    mentor = models.ForeignKey(Mentor, on_delete=models.PROTECT, related_name='costs')
+    # The part of the training they taught: "Front end".
+    topic = models.CharField(max_length=255, blank=True, default='')
+    hours = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
+    in_house = models.BooleanField(default=False)
+    amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    fuel = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.TO_PAY)
+    paid_on = models.DateField(null=True, blank=True)
+    note = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lead_mentor_costs'
+        ordering = ['-created_at', '-id']
+
+
+class Visit(models.Model):
+    """A visit to (or by) a B2B organization: a meeting, workshop, training
+    session, MOU signing or stall, who went and who used their own vehicle."""
+
+    objects = ByLead()
+
+    class Kind(models.TextChoices):
+        MEETING = 'meeting', 'Meeting'
+        WORKSHOP = 'workshop', 'Workshop'
+        TRAINING = 'training', 'Training'
+        MOU = 'mou', 'MOU'
+        STALL = 'stall', 'Stall'
+        OTHER = 'other', 'Other'
+
+    class Mode(models.TextChoices):
+        PHYSICAL = 'physical', 'Physical'
+        ONLINE = 'online', 'Online'
+        OUR_OFFICE = 'our_office', 'At our office'
+
+    lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='visits')
+    date = models.DateField()
+    kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.MEETING)
+    mode = models.CharField(max_length=12, choices=Mode.choices, default=Mode.PHYSICAL)
+    contact = models.ForeignKey(
+        'LeadContact', on_delete=models.SET_NULL, null=True, blank=True, related_name='visits',
+    )
+    # Who we met, when not a saved contact person.
+    met = models.CharField(max_length=255, blank=True, default='')
+    notes = models.TextField(blank=True, default='')
+    team = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='b2b_visits')
+    # Who used their own vehicle (fuel is paid back to them).
+    riders = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='b2b_rides')
+    # A workshop or training visit can be a session of a training.
+    training = models.ForeignKey(
+        Training, on_delete=models.SET_NULL, null=True, blank=True, related_name='visits',
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lead_visits'
+        ordering = ['-date', '-id']
+
+    def __str__(self):
+        return f'{self.get_kind_display()} on {self.date}'
+
