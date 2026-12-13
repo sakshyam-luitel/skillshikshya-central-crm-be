@@ -31,6 +31,11 @@ def user_group(user_id, workspace_id):
     return f'live.user.{user_id}.ws.{workspace_id}'
 
 
+def user_all_group(user_id):
+    """One person's browsers in every workspace."""
+    return f'live.user.{user_id}'
+
+
 class _Batch:
     def __init__(self, tab):
         self.tab = tab
@@ -98,10 +103,12 @@ def note_change(kind, obj_id, *, lead_id=None, action='updated', workspace_id=No
 
 
 def notify_user(user_id, workspace_id, data):
-    """Send one person's browsers in that workspace a message (a new notification)."""
-    transaction.on_commit(
-        lambda: _group_send(user_group(user_id, workspace_id), 'live.notify', data),
-    )
+    """Send one person's browsers in that workspace a message (a new notification).
+
+    With no workspace it goes to their browsers in every workspace.
+    """
+    group = user_group(user_id, workspace_id) if workspace_id else user_all_group(user_id)
+    transaction.on_commit(lambda: _group_send(group, 'live.notify', data))
 
 
 def _group_send(group, kind, data):

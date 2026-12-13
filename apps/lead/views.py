@@ -63,6 +63,7 @@ from apps.lead.filters import (
     GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter,
 )
 from apps.global_config.pagination import CustomPagination
+from apps.workspace.context import current_workspace_id
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
 from apps.lead.followup_owner import check_owner, record, snapshot
 from apps.lead.followup_time import reminder_for
@@ -1031,7 +1032,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         """Everything about the person, newest first. ?kind= shows one kind."""
         from apps.lead.timeline import lead_timeline, visible_kinds
 
-        items = lead_timeline(self.get_object())
+        items = lead_timeline(self.get_object(), request.user)
         kinds = visible_kinds(request.user)
         items = [i for i in items if i['kind'] in kinds]
         kind = request.query_params.get('kind')
@@ -1348,7 +1349,12 @@ class NotificationViewSet(ReadRights, viewsets.ModelViewSet):
     ordering = ['-created_at']
 
     def get_queryset(self):
-        return Notification.objects.filter(recipient=self.request.user)
+        # This workspace's notifications, and those of every workspace (tasks: no workspace).
+        rows = Notification._base_manager.filter(recipient=self.request.user)
+        workspace_id = current_workspace_id()
+        if workspace_id is not None:
+            rows = rows.filter(Q(workspace_id=workspace_id) | Q(workspace__isnull=True))
+        return rows
 
     def perform_create(self, serializer):
         serializer.save(recipient=self.request.user)

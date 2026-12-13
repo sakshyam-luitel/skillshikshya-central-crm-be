@@ -26,7 +26,10 @@ class PermissionViewSet(ReadRights, mixins.ListModelMixin, viewsets.GenericViewS
         'installment', 'paymentplan', 'adjustment', 'invoice',
         'voicenote', 'teamslicence', 'teamsaccount', 'emailtemplate', 'leadaction', 'sector',
         'mentor', 'visit', 'training', 'expense',
-    ]) | Q(content_type__app_label='course', codename='issue_early')).exclude(
+    ]) | Q(content_type__app_label='course', codename='issue_early') | Q(
+        # Bucket list: anyone works their own tasks; these see or change everyone's.
+        content_type__app_label='tasks', codename__in=['view_all_tasks', 'change_all_tasks'],
+    )).exclude(
         content_type__app_label='auth',
     ).exclude(codename='move_branch')
     serializer_class = PermissionSerializer

@@ -16,7 +16,7 @@ from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.http.cookie import parse_cookie
 from urllib.parse import parse_qs
 
-from apps.live.events import ALL_GROUP, user_group, workspace_group
+from apps.live.events import ALL_GROUP, user_all_group, user_group, workspace_group
 
 log = logging.getLogger(__name__)
 
@@ -93,6 +93,7 @@ class LiveConsumer(AsyncJsonWebsocketConsumer):
         self.groups_in = (
             workspace_group(self.workspace_id),
             user_group(self.user.pk, self.workspace_id),
+            user_all_group(self.user.pk),
             ALL_GROUP,
         )
         await self._join()

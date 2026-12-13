@@ -1891,7 +1891,11 @@ class VoiceNote(models.Model):
 
 
 class Notification(models.Model):
-    workspace = workspace_field()
+    # Empty: shown in every workspace's bell (Bucket list tasks, apps.tasks).
+    workspace = models.ForeignKey(
+        'workspace.Workspace', on_delete=models.PROTECT, related_name='+',
+        default=workspace_for_new_row, editable=False, null=True, blank=True,
+    )
     objects = WorkspaceManager()
 
     class Kind(models.TextChoices):
@@ -1899,6 +1903,16 @@ class Notification(models.Model):
         FOLLOWUP_REMINDER = 'followup_reminder', 'Follow-up reminder'
         # The web app plays a sound when one of these arrives.
         FOLLOWUP_MISSED = 'followup_missed', 'Missed follow-up'
+        TASK_ASSIGNED = 'task_assigned', 'Task given to you'
+        TASK_MENTIONED = 'task_mentioned', 'Mentioned in a task'
+        TASK_COMMENT = 'task_comment', 'Task comment'
+        TASK_DONE = 'task_done', 'Task done'
+        TASK_STATUS = 'task_status', 'Task status'
+        TASK_REOPENED = 'task_reopened', 'Task reopened'
+        TASK_DUE_CHANGED = 'task_due_changed', 'Task deadline changed'
+        TASK_REMINDER = 'task_reminder', 'Task reminder'
+        TASK_OVERDUE = 'task_overdue', 'Task overdue'
+        TASK_SUMMARY = 'task_summary', 'Tasks today'
 
     kind = models.CharField(max_length=30, choices=Kind.choices, blank=True, default=Kind.GENERAL)
     recipient = models.ForeignKey(
