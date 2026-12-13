@@ -9,6 +9,8 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 | Method | Endpoint | Description | Access |
 |--------|----------|-------------|--------|
 | GET | `/api/calls/` | **All calls across leads** (paginated, newest first) | Authenticated |
+| GET | `/api/calls/summary/` | Totals and activity breakdowns for the same filters | Authenticated |
+| GET | `/api/calls/export/` | Filtered calls as a streaming CSV download | Authenticated |
 | GET | `/api/leads/{lead_id}/calls/` | List calls for one lead (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/calls/` | Add a call (consumes call minutes) | Staff or `lead.add_leadcall` permission |
 | GET | `/api/leads/{lead_id}/calls/{id}/` | Get call detail | Authenticated |
@@ -18,7 +20,16 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 
 ## Global Call Log — `GET /api/calls/`
 
-Read-only list of every call across all leads, **branch-scoped** (staff see all / `?branch_id=X`; non-staff locked to their branch). Ordered by `call_timestamp` descending by default.
+Read-only list of calls across all leads. Staff see all branches by default and can
+filter with `?branch_id=X`. A non-staff user with an assigned branch sees calls
+for that branch; calls without a call-level branch use the lead's branch.
+Ordered by `call_timestamp` descending by default.
+
+**Unassigned non-staff users:** Today a non-staff user with no branch assigned
+still sees calls across all branches, including their summary and export. This
+can expose other branches' lead and phone data. The recommended fix is to return
+no branch-scoped data (or deny access) until a branch is assigned; that behavior
+is intentionally unchanged here.
 
 **Query params:**
 
@@ -29,7 +40,7 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
 | `student` | Student ID — calls on the lead linked to that student |
 | `lead` | Lead ID |
 | `call_timestamp__gte` / `__lte` | Date/time range (ISO 8601) |
-| `search` | Matches caller, phone number, outcome, notes, lead name & reference number |
+| `search` | Matches caller, logged-by name, phone number, outcome, notes, lead name & reference number |
 | `ordering` | `call_timestamp`, `duration_seconds`, `created_at` (prefix `-` for desc) |
 | `page` / `page_size` | Standard pagination |
 
@@ -58,6 +69,14 @@ matching rows, regardless of pagination:
 connected-call percentage. Daily buckets use `Asia/Kathmandu` calendar dates.
 `top_callers` ranks the users who logged the calls (`created_by`) by call count.
 When no calls match, metrics are zero and both breakdown arrays are empty.
+
+### CSV export — `GET /api/calls/export/`
+
+Accepts the same filters as the list and exports all matching rows, regardless
+of pagination. The response is streamed as UTF-8 CSV with a BOM for spreadsheet
+compatibility. Formula-leading text cells are prefixed with an apostrophe.
+Columns: Date & time (NPT), Direction, Lead, Reference, Phone, Caller, Logged
+by, Duration (MM:SS), Seconds, Outcome, Notes, Recording.
 
 **Example response row:**
 ```json

@@ -16,7 +16,6 @@ from apps.lead.views import (
     LeadCallViewSet, LeadActivityViewSet, FollowUpViewSet, LeadDocumentViewSet, VoiceNoteViewSet,
     NotificationViewSet, EmailTemplateViewSet,
     GlobalFollowUpViewSet, GlobalEnrollmentViewSet, GlobalPaymentViewSet,
-    GlobalCallViewSet,
 )
 
 from apps.lead.export_views import LeadExportViewSet
