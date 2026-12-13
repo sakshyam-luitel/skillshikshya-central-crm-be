@@ -26,6 +26,7 @@ from apps.lead.models import (
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
     PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact,
+    Training, Visit,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
@@ -105,7 +106,7 @@ class PaymentAccountViewSet(ConfigViewSet):
         return super().get_permissions()
 
     def perform_destroy(self, instance):
-        if instance.payments.exists():
+        if instance.payments.exists() or instance.training_payments.exists():
             raise ValidationError({'detail': 'This account has payments. Move them to another account first.'})
         instance.delete()
 
@@ -564,6 +565,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             ).order_by('-completed_at', '-id')
             enquiries = LeadCourseInterest.objects.filter(lead=OuterRef('pk')).order_by('-created_at', '-id')
             stages = EnquiryStageChange.objects.filter(enquiry__lead=OuterRef('pk')).order_by('-created_at', '-id')
+            visits = Visit.objects.filter(lead=OuterRef('pk'))
+            trainings = Training.objects.filter(lead=OuterRef('pk')).exclude(status=Training.Status.CANCELLED)
             # B2B: the newest email written to the organization from the CRM.
             emailed = EmailLog.objects.filter(
                 lead=OuterRef('pk'), kind=EmailLog.Kind.LEAD_EMAIL,
@@ -584,6 +587,14 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 last_emailed_at=Subquery(emailed.values('created_at')[:1]),
                 calls_count=Coalesce(Subquery(
                     calls.order_by().values('lead').annotate(n=Count('id')).values('n')[:1]
+                ), 0),
+                # B2B: visits and trainings (cancelled ones left out).
+                visits_count=Coalesce(Subquery(
+                    visits.order_by().values('lead').annotate(n=Count('id')).values('n')[:1]
+                ), 0),
+                last_visit_at=Subquery(visits.order_by('-date', '-id').values('date')[:1]),
+                trainings_count=Coalesce(Subquery(
+                    trainings.order_by().values('lead').annotate(n=Count('id')).values('n')[:1]
                 ), 0),
             ).annotate(
                 # The newest of the changes above other than a call (the

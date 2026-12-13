@@ -172,6 +172,10 @@ class DefaultRolesMigrationTests(APITestCase):
             for action in ('add', 'change', 'delete', 'view'):
                 if ('lead', f'{action}_leadsource') in expected:
                     expected.add(('lead', f'{action}_sector'))
+            # B2B part 2 (lead 0073): mentors go with editing leads, visits with
+            # logging calls, each training right with the same payment right.
+            b2b_rights = importlib.import_module('apps.lead.migrations.0073_b2b_visit_training_rights').GRANTS
+            expected |= {('lead', right) for right, held in b2b_rights.items() if ('lead', held) in expected}
             got = set(
                 Group.objects.get(name=name).permissions.values_list('content_type__app_label', 'codename')
             )

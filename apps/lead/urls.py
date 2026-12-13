@@ -20,6 +20,9 @@ from apps.lead.views import (
 )
 
 from apps.lead.export_views import LeadExportViewSet
+from apps.lead.b2b_views import (
+    MentorCostViewSet, MentorViewSet, TrainingPaymentViewSet, TrainingViewSet, VisitViewSet,
+)
 
 router = DefaultRouter()
 router.register(r'learning-modes', LearningModeViewSet)
@@ -44,6 +47,10 @@ router.register(r'calls', GlobalCallViewSet)
 router.register(r'teams-licences', TeamsLicenceViewSet, basename='teams-licence')
 router.register(r'teams-accounts', TeamsAccountViewSet, basename='teams-account')
 router.register(r'lead-exports', LeadExportViewSet, basename='lead-export')
+router.register(r'mentors', MentorViewSet)
+router.register(r'visits', VisitViewSet)
+router.register(r'trainings', TrainingViewSet)
+router.register(r'mentor-costs', MentorCostViewSet)
 
 lead_router = DefaultRouter()
 lead_router.register(r'calls', LeadCallViewSet, basename='lead-call')
@@ -54,6 +61,9 @@ lead_router.register(r'voice-notes', VoiceNoteViewSet, basename='lead-voice-note
 lead_router.register(r'course-interests', LeadCourseInterestViewSet, basename='lead-course-interest')
 lead_router.register(r'enrollments', EnrollmentViewSet, basename='lead-enrollment')
 lead_router.register(r'contacts', LeadContactViewSet, basename='lead-contact')
+
+training_router = DefaultRouter()
+training_router.register(r'payments', TrainingPaymentViewSet, basename='training-payment')
 
 enrollment_router = DefaultRouter()
 enrollment_router.register(r'payments', PaymentViewSet, basename='enrollment-payment')
@@ -78,4 +88,5 @@ urlpatterns = [
     path('', include(router.urls)),
     path('leads/<int:lead_pk>/', include(lead_router.urls)),
     path('leads/<int:lead_pk>/enrollments/<int:enrollment_pk>/', include(enrollment_router.urls)),
+    path('trainings/<int:training_pk>/', include(training_router.urls)),
 ]
