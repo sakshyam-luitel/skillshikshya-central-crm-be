@@ -228,7 +228,8 @@ class ActionTests(FlowTestCase):
         services.mark_converted(Lead.objects.get(pk=self.lead.pk), user=self.counselor)
         lead = Lead.objects.get(pk=self.lead.pk)
         self.assertEqual(lead.action_id, self.enrolled.id)
-        self.assertEqual(self._ids(action=self.enrolled.id), {self.lead.id})
+        # A student is on the Students page, not in the Enrolled tab.
+        self.assertEqual(self._ids(action=self.enrolled.id), set())
 
     def test_settings_add_rename_reorder_and_remove(self):
         self.assertEqual(self.client.post('/api/lead-actions/', {'name': 'Busy'}, format='json').status_code, 403)

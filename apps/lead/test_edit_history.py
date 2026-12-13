@@ -81,7 +81,8 @@ class EditHistoryTests(APITestCase):
         self.assertIn('Student details edited', titles)
 
     def row(self):
-        return self.client.get('/api/leads/', {'search': '9801114444'}).data['results'][0]
+        # with_students: the lead with a student is found as the pickers find it.
+        return self.client.get('/api/leads/', {'search': '9801114444', 'with_students': 'true'}).data['results'][0]
 
     def test_editing_the_details_counts_as_activity_on_the_list(self):
         with use_workspace(self.b2c.id):

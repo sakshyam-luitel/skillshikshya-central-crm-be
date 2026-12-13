@@ -20,6 +20,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
+from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
@@ -493,6 +494,10 @@ class LeadOrdering(OrderingFilter):
         return queryset.order_by(*terms, '-id')
 
 
+# The lists of leads. A student is left out of them (apps.lead.students).
+LEAD_LISTS = ('list', 'stage_counts', 'export_csv', 'ledger', 'ledger_export')
+
+
 class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_lead'
     read_perms = {
@@ -542,6 +547,9 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         include_archived = include_archived or self.action == 'enquired_again'
         if not include_archived:
             qs = qs.filter(is_archived=False)
+        # A lead that became a student is on the Students page only (apps.lead.students).
+        if self.action in LEAD_LISTS and not wants_students(self.request):
+            qs = qs.exclude(student_q())
         if self.action == 'list':
             from apps.global_config.models import EmailLog
 
@@ -780,7 +788,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 month=Count('id', filter=Q(created_at__gte=month)),
                 new=Count('id', filter=Q(
                     responded_at__isnull=True, dead_at__isnull=True, parked_as='', is_converted=False,
-                )),
+                ) & ~student_q()),
             )
         )
         for row in rows:
