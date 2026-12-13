@@ -176,6 +176,9 @@ class DefaultRolesMigrationTests(APITestCase):
             # logging calls, each training right with the same payment right.
             b2b_rights = importlib.import_module('apps.lead.migrations.0073_b2b_visit_training_rights').GRANTS
             expected |= {('lead', right) for right, held in b2b_rights.items() if ('lead', held) in expected}
+            # B2B part 3 (lead 0075): each expense right with the same training right.
+            b2b_rights = importlib.import_module('apps.lead.migrations.0075_b2b_expense_rights').GRANTS
+            expected |= {('lead', right) for right, held in b2b_rights.items() if ('lead', held) in expected}
             got = set(
                 Group.objects.get(name=name).permissions.values_list('content_type__app_label', 'codename')
             )

@@ -40,6 +40,7 @@ TRACKED = {
     'lead.Training': ('money', 'lead_id'),
     'lead.TrainingPayment': ('money', 'training.lead_id'),
     'lead.MentorCost': ('money', 'training.lead_id'),
+    'lead.Expense': ('money', 'lead_id'),
     'lead.TeamsLicence': ('teams', 'enrollment.lead_id'),
     'lead.TeamsAccount': ('teams', None),
     'global_config.EmailLog': ('email', 'lead_id'),

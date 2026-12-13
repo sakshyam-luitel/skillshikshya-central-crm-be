@@ -18,7 +18,7 @@ new counselor.
 The history gets a "Workspace" row with both names and the note, and the lead
 gets a "Transferred from <old workspace>" tag.
 
-A lead with a student, an enrollment or a B2B training stays where it is:
+A lead with a student, an enrollment or a B2B training or expense stays where it is:
 money, invoices, batch seats and Teams licences belong to the workspace they
 were made in. B2B visits go with the lead.
 Call-minute charges stay in the old workspace's balance too: the minutes
@@ -28,7 +28,7 @@ from django.db import transaction
 from django.db.models import Q
 
 from apps.lead.models import (
-    Campaign, Enrollment, FollowUp, Lead, LeadAction, LeadCall, LeadChange, LeadCourseInterest,
+    Campaign, Enrollment, Expense, FollowUp, Lead, LeadAction, LeadCall, LeadChange, LeadCourseInterest,
     LeadPriority, LeadSource, LeadStatus, LeadTag, Sector, Training,
 )
 from apps.lead.services import ActionRefused
@@ -58,6 +58,8 @@ def why_not(lead):
         return 'A lead with an enrollment stays in its workspace.'
     if Training._base_manager.filter(lead=lead).exists():
         return 'A lead with trainings stays in its workspace.'
+    if Expense._base_manager.filter(lead=lead).exists():
+        return 'A lead with expenses stays in its workspace.'
     return None
 
 

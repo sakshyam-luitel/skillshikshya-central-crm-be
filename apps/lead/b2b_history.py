@@ -1,13 +1,15 @@
-"""History of a B2B organization's visits, trainings and training payments, as
-LeadChange rows (fields 'visit', 'training' and 'tr_payment'), like
-apps.lead.contacts:
+"""History of a B2B organization's visits, trainings, training payments and
+expenses, as LeadChange rows (fields 'visit', 'training', 'tr_payment' and
+'expense'), like apps.lead.contacts:
 
 - added: note is what it is, to_value 'Added';
 - edited: one row per field changed, note '<what> · <field>', from and to the values as shown;
 - removed: note is what it was, to_value 'Removed'.
 
 What it is: a visit's '<date> · <kind>', a training's title, a payment's
-'<training title> · <amount>'. The lead's timeline groups one save into one item.
+'<training title> · <amount>', an expense's '<title> · <amount>'. The lead's
+timeline groups one save into one item. An expense with no organization has
+no history.
 """
 from apps.lead import edit_history
 from apps.lead.models import LeadChange
@@ -50,10 +52,26 @@ PAYMENT_FIELDS = {
     'note': 'Note',
 }
 
+EXPENSE_FIELDS = {
+    'date': 'Date',
+    'category': 'Category',
+    'title': 'Title',
+    'amount': 'Amount',
+    'vendor': 'Vendor',
+    'status': 'Status',
+    'paid_on': 'Paid on',
+    'spent_by': 'Spent by',
+    'account': 'Account',
+    'training': 'Training',
+    'visit': 'Visit',
+    'note': 'Note',
+}
+
 _FIELD = {
     'visit': (LeadChange.Field.VISIT, VISIT_FIELDS),
     'training': (LeadChange.Field.TRAINING, TRAINING_FIELDS),
     'payment': (LeadChange.Field.TRAINING_PAYMENT, PAYMENT_FIELDS),
+    'expense': (LeadChange.Field.EXPENSE, EXPENSE_FIELDS),
 }
 
 
@@ -62,6 +80,8 @@ def _what(kind, row):
         return f'{edit_history._shown(row.date)}{SEP}{row.get_kind_display()}'
     if kind == 'training':
         return row.title
+    if kind == 'expense':
+        return f'{row.title}{SEP}{edit_history._shown(row.amount)}'
     return f'{row.training.title}{SEP}{edit_history._shown(row.amount)}'
 
 
@@ -77,6 +97,8 @@ def snapshot(kind, row):
 
 
 def _row(kind, row, user, **values):
+    if _lead_id(kind, row) is None:
+        return None  # An expense with no organization.
     return LeadChange.objects.create(
         lead_id=_lead_id(kind, row), field=_FIELD[kind][0], changed_by=user, **values,
     )

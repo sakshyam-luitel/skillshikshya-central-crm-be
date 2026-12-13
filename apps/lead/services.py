@@ -13,7 +13,7 @@ from rest_framework.exceptions import APIException
 
 from apps.course.models import CourseBatch
 from apps.lead.models import (
-    Adjustment, Enrollment, EnrollmentHistory, Installment, Lead, Payment, PaymentPlan, Placement,
+    Adjustment, Enrollment, EnrollmentHistory, Expense, Installment, Lead, Payment, PaymentPlan, Placement,
 )
 
 
@@ -1014,6 +1014,8 @@ def remove_payment_account(account, *, move_to, user):
         moved += 1
     # B2B: money received for trainings.
     moved += account.training_payments.update(account=move_to)
+    # B2B: expenses paid from it.
+    moved += Expense._base_manager.filter(account=account).update(account=move_to)
     account.delete()
     return moved
 

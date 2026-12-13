@@ -25,7 +25,7 @@ class PermissionViewSet(ReadRights, mixins.ListModelMixin, viewsets.GenericViewS
         'coursebatch', 'batch', 'batchcost', 'batchclosing',
         'installment', 'paymentplan', 'adjustment', 'invoice',
         'voicenote', 'teamslicence', 'teamsaccount', 'emailtemplate', 'leadaction', 'sector',
-        'mentor', 'visit', 'training',
+        'mentor', 'visit', 'training', 'expense',
     ]) | Q(content_type__app_label='course', codename='issue_early')).exclude(
         content_type__app_label='auth',
     ).exclude(codename='move_branch')

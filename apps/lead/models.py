@@ -587,6 +587,9 @@ class LeadChange(models.Model):
         VISIT = 'visit', 'Visit'
         TRAINING = 'training', 'Training'
         TRAINING_PAYMENT = 'tr_payment', 'Training payment'
+        # B2B: an expense of the organization, the same way; note is
+        # '<title> · <amount>'.
+        EXPENSE = 'expense', 'Expense'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)
@@ -2188,4 +2191,63 @@ class Visit(models.Model):
 
     def __str__(self):
         return f'{self.get_kind_display()} on {self.date}'
+
+
+class Expense(models.Model):
+    """B2B money spent: a sponsorship, a trip (travel, food, stay), fuel,
+    software such as CapCut IDs, marketing. It can be on an organization, on
+    one of its trainings (it counts in the training's margin) or on one of its
+    visits (a rider's fuel), or on none of them. Its own workspace field, since
+    it can have no organization."""
+
+    workspace = workspace_field()
+    objects = WorkspaceManager()
+
+    class Category(models.TextChoices):
+        SPONSORSHIP = 'sponsorship', 'Sponsorship'
+        TRAVEL = 'travel', 'Travel'
+        FUEL = 'fuel', 'Fuel'
+        FOOD = 'food', 'Food'
+        STAY = 'stay', 'Stay'
+        SOFTWARE = 'software', 'Software'
+        MARKETING = 'marketing', 'Marketing'
+        OTHER = 'other', 'Other'
+
+    class Status(models.TextChoices):
+        TO_PAY = 'to_pay', 'To pay'
+        PAID = 'paid', 'Paid'
+
+    date = models.DateField()
+    category = models.CharField(max_length=12, choices=Category.choices, default=Category.OTHER)
+    title = models.CharField(max_length=255)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    lead = models.ForeignKey(Lead, on_delete=models.CASCADE, null=True, blank=True, related_name='expenses')
+    training = models.ForeignKey(
+        Training, on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses',
+    )
+    visit = models.ForeignKey(Visit, on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses')
+    # Who was paid: "Gurkha Tools", "InDrive".
+    vendor = models.CharField(max_length=255, blank=True, default='')
+    # The team member who spent it, or is owed it (a rider's fuel).
+    spent_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PAID)
+    paid_on = models.DateField(null=True, blank=True)
+    account = models.ForeignKey(
+        PaymentAccount, on_delete=models.PROTECT, null=True, blank=True, related_name='expenses',
+    )
+    note = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lead_expenses'
+        ordering = ['-date', '-id']
+
+    def __str__(self):
+        return self.title
 

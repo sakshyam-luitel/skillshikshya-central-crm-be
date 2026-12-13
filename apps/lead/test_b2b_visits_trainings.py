@@ -351,7 +351,8 @@ class TrainingTests(PartTwoBase):
         self.assertEqual(summary, {
             'count': 3, 'total': '65650.00', 'taxable': '58097.35', 'vat': '7552.65', 'received': '59203.54',
             'tds_deducted': '796.46', 'due': '5650.00', 'mentor_cost': '1000.00', 'mentor_paid': '0.00',
-            'mentor_to_pay': '1000.00', 'in_house_estimate': '0.00', 'margin': '57097.35',
+            'mentor_to_pay': '1000.00', 'in_house_estimate': '0.00', 'expenses': '0.00', 'expenses_to_pay': '0.00',
+            'margin': '57097.35',
             'by_status': {'proposed': 0, 'confirmed': 0, 'running': 1, 'completed': 1, 'cancelled': 1},
         })
 
