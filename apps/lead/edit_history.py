@@ -40,6 +40,8 @@ LEAD_FIELDS = {
     'expected_revenue': 'Expected revenue',
     'tags': 'Tags',
     'notes': 'Notes',
+    'sector': 'Sector',
+    'website': 'Website',
 }
 
 ENROLLMENT_FIELDS = {

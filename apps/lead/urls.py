@@ -14,7 +14,7 @@ from apps.lead.views import (
     AdjustmentViewSet, EnrollmentReminderViewSet, TeamsLicenceViewSet, TeamsAccountViewSet,
     GlobalCallViewSet,
     LeadCallViewSet, LeadActivityViewSet, FollowUpViewSet, LeadDocumentViewSet, VoiceNoteViewSet,
-    NotificationViewSet, EmailTemplateViewSet,
+    NotificationViewSet, EmailTemplateViewSet, SectorViewSet, LeadContactViewSet,
     GlobalFollowUpViewSet, GlobalEnrollmentViewSet, GlobalPaymentViewSet,
     GlobalCallViewSet,
 )
@@ -32,6 +32,7 @@ router.register(r'lead-statuses', LeadStatusViewSet)
 router.register(r'lead-priorities', LeadPriorityViewSet)
 router.register(r'lead-tags', LeadTagViewSet)
 router.register(r'lead-actions', LeadActionViewSet)
+router.register(r'sectors', SectorViewSet)
 router.register(r'payment-accounts', PaymentAccountViewSet)
 router.register(r'notifications', NotificationViewSet)
 router.register(r'email-templates', EmailTemplateViewSet)
@@ -52,6 +53,7 @@ lead_router.register(r'documents', LeadDocumentViewSet, basename='lead-document'
 lead_router.register(r'voice-notes', VoiceNoteViewSet, basename='lead-voice-note')
 lead_router.register(r'course-interests', LeadCourseInterestViewSet, basename='lead-course-interest')
 lead_router.register(r'enrollments', EnrollmentViewSet, basename='lead-enrollment')
+lead_router.register(r'contacts', LeadContactViewSet, basename='lead-contact')
 
 enrollment_router = DefaultRouter()
 enrollment_router.register(r'payments', PaymentViewSet, basename='enrollment-payment')

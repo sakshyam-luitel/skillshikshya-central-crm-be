@@ -25,7 +25,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
-    PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction, LeadSheetRow,
+    PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
@@ -48,7 +48,7 @@ from apps.lead.serializers import (
     GlobalFollowUpSerializer, GlobalEnrollmentSerializer, GlobalPaymentSerializer,
     GlobalCallSerializer, check_assignee,
     EmailTemplateSerializer, EmailPreviewSerializer, SendEmailSerializer, BulkEmailSerializer,
-    SentEmailSerializer, TransferSerializer,
+    SentEmailSerializer, TransferSerializer, SectorSerializer, LeadContactSerializer,
 )
 from apps.lead.filters import (
     LearningModeFilter, InstitutionFilter,
@@ -435,6 +435,38 @@ class EmailTemplateViewSet(ReadRights, viewsets.ModelViewSet):
         })
 
 
+class SectorViewSet(ConfigViewSet):
+    """Settings › Sectors (B2B): what kind of organization a lead is, in order.
+    `lead_count` counts the organizations not in the recycle bin.
+
+    A sector in use can be switched off but not deleted.
+    """
+    queryset = Sector.objects.all()
+    serializer_class = SectorSerializer
+    filterset_fields = ['is_active']
+    search_fields = ['name']
+    ordering_fields = ['position', 'name']
+    ordering = ['position', 'name']
+
+    def get_queryset(self):
+        return Sector.objects.annotate(lead_count=Count('leads', filter=Q(leads__is_deleted=False)))
+
+    def perform_create(self, serializer):
+        if 'position' in serializer.validated_data:
+            serializer.save()
+            return
+        last = Sector.objects.aggregate(last=Max('position'))['last']
+        serializer.save(position=(last + 1) if last is not None else 0)
+
+    def perform_destroy(self, instance):
+        # Leads in the recycle bin hold it too.
+        used = Lead._base_manager.filter(sector=instance).count()
+        if used:
+            what = '1 organization. Move it first.' if used == 1 else f'{used} organizations. Move them first.'
+            raise ValidationError({'detail': f'This sector is used by {what}'})
+        instance.delete()
+
+
 class LeadOrdering(OrderingFilter):
     """The usual ?ordering=, with the activity sorts on the list only, nulls last."""
 
@@ -470,12 +502,16 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     queryset = Lead.objects.select_related(
         'source', 'campaign', 'priority', 'status',
         'assigned_counselor', 'primary_course', 'created_by', 'updated_by',
-        'province', 'city', 'action',
+        'province', 'city', 'action', 'sector',
     ).prefetch_related('tags')
     pagination_class = CustomPagination
     filterset_class = LeadFilter
     filter_backends = [DjangoFilterBackend, SearchFilter, LeadOrdering]
-    search_fields = ['full_name', 'username', 'phone', 'secondary_phone', 'email', 'notes', 'reference_number']
+    # B2B: an organization is found by its contact people too.
+    search_fields = [
+        'full_name', 'username', 'phone', 'secondary_phone', 'email', 'notes', 'reference_number',
+        'contacts__name', 'contacts__phone', 'contacts__email',
+    ]
     ordering_fields = [
         'id', 'reference_number', 'full_name', 'lead_score', 'expected_revenue',
         'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at', 'dead_at', 'parked_at',
@@ -495,7 +531,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         if self.action == 'recycle_bin':
-            return qs.filter(is_deleted=True)
+            return qs.filter(is_deleted=True).prefetch_related('contacts')
         if self.action == 'restore':
             # Restore has to find the deleted or archived lead it brings back.
             return qs
@@ -506,6 +542,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         if not include_archived:
             qs = qs.filter(is_archived=False)
         if self.action == 'list':
+            from apps.global_config.models import EmailLog
+
             # The newest call and how many there are, for the list rows.
             calls = LeadCall.objects.filter(lead=OuterRef('pk'))
             newest = calls.order_by('-call_timestamp')
@@ -526,7 +564,12 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             ).order_by('-completed_at', '-id')
             enquiries = LeadCourseInterest.objects.filter(lead=OuterRef('pk')).order_by('-created_at', '-id')
             stages = EnquiryStageChange.objects.filter(enquiry__lead=OuterRef('pk')).order_by('-created_at', '-id')
-            qs = qs.annotate(
+            # B2B: the newest email written to the organization from the CRM.
+            emailed = EmailLog.objects.filter(
+                lead=OuterRef('pk'), kind=EmailLog.Kind.LEAD_EMAIL,
+                status__in=[EmailLog.Status.QUEUED, EmailLog.Status.SENT],
+            ).order_by('-created_at', '-id')
+            qs = qs.prefetch_related('contacts').annotate(
                 last_call_at=Subquery(newest.values('call_timestamp')[:1]),
                 last_call_outcome=Subquery(newest.values('outcome')[:1]),
                 other_activity_at=Subquery(other.values('activity_at')[:1]),
@@ -538,6 +581,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 followup_done_at=Subquery(done.values('completed_at')[:1]),
                 enquiry_added_at=Subquery(enquiries.values('created_at')[:1]),
                 enquiry_stage_at=Subquery(stages.values('created_at')[:1]),
+                last_emailed_at=Subquery(emailed.values('created_at')[:1]),
                 calls_count=Coalesce(Subquery(
                     calls.order_by().values('lead').annotate(n=Count('id')).values('n')[:1]
                 ), 0),
@@ -582,6 +626,33 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             'assigned_counselor', 'status',
         ).prefetch_related('course_interests__course')
         return list(leads[:5])
+
+    @action(detail=False, methods=['get'], url_path='name-match')
+    def name_match(self, request):
+        """Leads (B2B organizations) with a name like ?name=, at most 5, newest first:
+        the same once Pvt, Ltd, The and the like are left out, or one inside the
+        other (apps.lead.b2b). ?exclude= leaves out the lead being edited."""
+        from apps.lead.b2b import name_matches
+
+        exclude = request.query_params.get('exclude')
+        leads = name_matches(
+            request.query_params.get('name', ''),
+            exclude=int(exclude) if exclude and exclude.isdigit() else None,
+        ).select_related('assigned_counselor', 'status').prefetch_related('course_interests__course')
+        return Response(PhoneMatchSerializer(leads, many=True).data)
+
+    @action(detail=False, methods=['get'], url_path='stage-counts')
+    def stage_counts(self, request):
+        """How many leads are at each stage (status), with the list's filters:
+        every active stage in order, zeros too, then status null (no stage)."""
+        leads = self.filter_queryset(self.get_queryset()).prefetch_related(None).order_by()
+        counts = dict(leads.values_list('status').annotate(n=Count('id')))
+        rows = [
+            {'status': pk, 'count': counts.get(pk, 0)}
+            for pk in LeadStatus.objects.filter(is_active=True).order_by('sort_order', 'name').values_list('pk', flat=True)
+        ]
+        rows.append({'status': None, 'count': counts.get(None, 0)})
+        return Response(rows)
 
     @action(detail=False, methods=['get'], url_path='phone-match')
     def phone_match(self, request):
@@ -950,7 +1021,9 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='send-email')
     def send_email(self, request, pk=None):
-        """Email the lead. `to` is needed only when the lead has no email; it is saved on the lead."""
+        """Email the lead, or `to` (any address: a contact person's on a B2B organization).
+        `to` is needed only when the lead has no email; it is then saved on the
+        lead, unless it is one of the lead's contact people's."""
         from apps.lead import lead_mail
 
         lead = self.get_object()
@@ -1047,7 +1120,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         data = body.validated_data
         order = {pk: i for i, pk in enumerate(data['leads'])}
         leads = sorted(
-            self.get_queryset().filter(pk__in=data['leads']).select_related('branch'),
+            self.get_queryset().filter(pk__in=data['leads']).select_related('branch').prefetch_related('contacts'),
             key=lambda lead: order[lead.pk],
         )
         if data['dry_run']:
@@ -2174,6 +2247,54 @@ class LeadDocumentViewSet(ReadRights, viewsets.ModelViewSet):
         else:
             permission_classes = [IsAuthenticated]
         return [p() for p in permission_classes]
+
+
+class LeadContactViewSet(
+    ReadRights, mixins.ListModelMixin, mixins.CreateModelMixin, mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin, mixins.DestroyModelMixin, viewsets.GenericViewSet,
+):
+    """The people at a B2B organization (the lead), in order, all on one page.
+
+    Reading needs the lead read right; adding, editing and removing need the
+    lead edit right. Each change goes in the lead's history (apps.lead.contacts).
+    """
+    read_perm = 'lead.view_lead'
+    serializer_class = LeadContactSerializer
+    pagination_class = None
+    http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def get_queryset(self):
+        return lead_or_404(self.kwargs['lead_pk']).contacts.select_related('created_by')
+
+    def get_permissions(self):
+        if self.request.method in SAFE_METHODS:
+            return [IsAuthenticated()]
+        return [IsAuthenticated(), needs('lead.change_lead')()]
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        from apps.lead import contacts
+
+        lead = lead_or_404(self.kwargs['lead_pk'])
+        last = LeadContact.objects.filter(lead=lead).aggregate(last=Max('position'))['last']
+        contact = serializer.save(
+            lead=lead, created_by=self.request.user, position=(last + 1) if last is not None else 0,
+        )
+        contacts.added(contact, self.request.user)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        from apps.lead import contacts
+
+        before = contacts.snapshot(serializer.instance)
+        contacts.edited(serializer.save(), before, self.request.user)
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        from apps.lead import contacts
+
+        contacts.removed(instance, self.request.user)
+        instance.delete()
 
 
 def lead_or_404(lead_pk):

@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.global_config.permissions import OPEN, IsStaffOrReadOnly, ReadRights
+from apps.lead.b2b import SLUG as B2B_SLUG, ensure_b2b_setup
 from apps.workspace import manage
 from apps.workspace.models import Workspace
 from apps.workspace.serializers import (
@@ -49,6 +50,8 @@ class WorkspaceViewSet(
         workspace = serializer.save(slug=manage.unique_slug(name), position=last + 1)
         if copy_from is not None:
             manage.copy_setup(copy_from, workspace)
+        if workspace.slug == B2B_SLUG:
+            ensure_b2b_setup(workspace)
         # Everyone can open a new workspace; admins change that in Users › Edit.
         workspace.users.add(*User.objects.all())
 

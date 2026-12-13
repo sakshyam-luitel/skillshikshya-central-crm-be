@@ -17,7 +17,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, Placement, ReminderLog, TeamsAccount, TeamsLicence, EnquiryStageChange,
     LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote, PaymentAccount,
-    EmailTemplate, LeadAction, LeadSheetRow,
+    EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact,
 )
 
 
@@ -105,6 +105,46 @@ class LeadTagSerializer(serializers.ModelSerializer):
     class Meta:
         model = LeadTag
         exclude = ['branch']
+
+
+class SectorSerializer(serializers.ModelSerializer):
+    """A sector in Settings › Sectors; `lead_count` is how many organizations have it now."""
+    lead_count = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = Sector
+        fields = ['id', 'name', 'position', 'is_active', 'lead_count']
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Enter a name.')
+        taken = Sector.objects.filter(name__iexact=value)
+        if self.instance is not None:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.exists():
+            raise serializers.ValidationError('There is already a sector with this name.')
+        return value
+
+
+class LeadContactSerializer(serializers.ModelSerializer):
+    """A person at an organization (a B2B lead)."""
+    created_by_name = serializers.CharField(source='created_by.name', read_only=True, default=None)
+
+    class Meta:
+        model = LeadContact
+        fields = [
+            'id', 'lead', 'name', 'designation', 'phone', 'email', 'no_email', 'notes', 'position',
+            'created_at', 'created_by_name',
+        ]
+        read_only_fields = ['lead', 'created_at']
+        extra_kwargs = {'position': {'required': False}}
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Enter a name.')
+        return value
 
 
 class LearningModeSerializer(serializers.ModelSerializer):
@@ -807,14 +847,20 @@ class LeadListSerializer(serializers.ModelSerializer):
     parked_by_name = serializers.CharField(source='parked_by.name', read_only=True, default=None)
     action_name = serializers.CharField(source='action.name', read_only=True, default=None)
     action_kind = serializers.CharField(source='action.kind', read_only=True, default=None)
+    sector_name = serializers.CharField(source='sector.name', read_only=True, default=None)
     # walk_in, counseling, social, website or other (apps/lead/origin.py).
     origin = serializers.SerializerMethodField()
+    # B2B: the people at the organization (prefetched in position order) and
+    # when it was last emailed from the CRM (annotated on the lead list).
+    contacts_count = serializers.SerializerMethodField()
+    first_contact = serializers.SerializerMethodField()
+    last_emailed_at = serializers.SerializerMethodField()
     # The newest call and how many there are (annotated on the lead list).
     last_call_at = serializers.SerializerMethodField()
     last_call_outcome = serializers.SerializerMethodField()
     calls_count = serializers.SerializerMethodField()
     # The newest change other than a call: when, what (an activity type,
-    # status, counselor, dead, edit, stu_edit, follow_up, follow_up_done, enquiry
+    # status, counselor, dead, edit, stu_edit, contact, follow_up, follow_up_done, enquiry
     # or enquiry_stage) and, for a status, counselor or dead change, the new value.
     last_activity_at = serializers.SerializerMethodField()
     last_activity_type = serializers.SerializerMethodField()
@@ -831,7 +877,7 @@ class LeadListSerializer(serializers.ModelSerializer):
         change_to = getattr(obj, 'last_change_to', None) or None
         if change_field == 'counselor' and change_to is None:
             change_to = 'Unassigned'
-        if change_field in ('edit', 'stu_edit'):
+        if change_field in ('edit', 'stu_edit', 'contact'):
             change_to = None
         found = [
             (at, what, detail) for at, what, detail in (
@@ -867,6 +913,22 @@ class LeadListSerializer(serializers.ModelSerializer):
 
     def get_calls_count(self, obj):
         return getattr(obj, 'calls_count', 0)
+
+    def get_contacts_count(self, obj):
+        return len(obj.contacts.all())
+
+    def get_first_contact(self, obj):
+        contact = next(iter(obj.contacts.all()), None)
+        if contact is None:
+            return None
+        return {
+            'id': contact.pk, 'name': contact.name, 'designation': contact.designation,
+            'phone': contact.phone, 'email': contact.email,
+        }
+
+    def get_last_emailed_at(self, obj):
+        value = getattr(obj, 'last_emailed_at', None)
+        return serializers.DateTimeField().to_representation(value) if value else None
 
 
 class LeadSheetRowSerializer(serializers.ModelSerializer):
@@ -947,6 +1009,7 @@ class LeadSerializer(serializers.ModelSerializer):
     parked_by_name = serializers.CharField(source='parked_by.name', read_only=True, default=None)
     action_name = serializers.CharField(source='action.name', read_only=True, default=None)
     action_kind = serializers.CharField(source='action.kind', read_only=True, default=None)
+    sector_name = serializers.CharField(source='sector.name', read_only=True, default=None)
     origin = serializers.SerializerMethodField()
     on_ledger = serializers.SerializerMethodField()
     sheet_rows_count = serializers.SerializerMethodField()

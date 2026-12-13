@@ -341,11 +341,27 @@ def _queue(lead, me, subject, body, to):
     return log
 
 
+def _contact_emails(lead):
+    return {c.email.lower() for c in lead.contacts.all() if c.email}
+
+
+def bulk_address(lead):
+    """Where a bulk email to the lead goes: its own email, else the first of its
+    contact people (B2B) with an email who may be emailed. Blank when none."""
+    if lead.email:
+        return lead.email
+    for contact in lead.contacts.all():
+        if contact.email and not contact.no_email:
+            return contact.email
+    return ''
+
+
 @transaction.atomic
 def send_to_lead(lead, me, *, subject, body, template=None, to=None):
-    """Queue the email to the lead. An address typed in is saved on a lead that has none."""
+    """Queue the email to the lead. An address typed in is saved on a lead that
+    has none, unless it is one of the lead's contact people's."""
     to = (to or lead.email or '').strip()
-    if to and not lead.email:
+    if to and not lead.email and to.lower() not in _contact_emails(lead):
         lead.email = to
         lead.updated_by = me
         lead._changed_by = me
@@ -362,7 +378,7 @@ def check_bulk(leads, me, *, subject, body):
     no_email, missing = [], {}
     sending = 0
     for lead in leads:
-        if not lead.email:
+        if not bulk_address(lead):
             no_email.append({'id': lead.id, 'name': lead.display_name})
             continue
         sending += 1
@@ -379,13 +395,14 @@ def check_bulk(leads, me, *, subject, body):
 
 @transaction.atomic
 def send_to_leads(leads, me, *, subject, body, template=None):
-    """Queue one email per lead with an address; the others are listed as skipped."""
+    """Queue one email per lead with an address (bulk_address); the others are listed as skipped."""
     sent, skipped = 0, []
     for lead in leads:
-        if not lead.email:
+        to = bulk_address(lead)
+        if not to:
             skipped.append({'id': lead.id, 'name': lead.display_name, 'reason': 'No email address'})
             continue
-        _queue(lead, me, subject, body, lead.email)
+        _queue(lead, me, subject, body, to)
         sent += 1
     if sent:
         _count_use(template)
