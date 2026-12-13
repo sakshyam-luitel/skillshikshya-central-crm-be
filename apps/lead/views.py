@@ -35,7 +35,7 @@ from apps.lead.serializers import (
     LeadPrioritySerializer, LeadTagSerializer, LeadSerializer, LeadActionSerializer,
     LeadCourseInterestSerializer, EnrollmentSerializer, PaymentSerializer, PaymentAccountSerializer,
     EnrollmentHistorySerializer, ReasonSerializer, AgentChangeSerializer, AdjustmentSerializer,
-    ChangeAccountSerializer, MovePaymentsSerializer, MarkDeadSerializer,
+    ChangeAccountSerializer, MovePaymentsSerializer, MarkDeadSerializer, EnquiredAgainSerializer,
     SeatActionSerializer,
     StatusChangeSerializer,
     DueDatesSerializer, ReminderLogSerializer, GiveLicenceSerializer, TeamsLicenceSerializer,
@@ -501,6 +501,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             return qs
         qs = qs.filter(is_deleted=False)
         include_archived = self.request.query_params.get('include_archived', '').lower() in ('true', '1')
+        # The New lead form finds archived leads by phone too, and brings them back.
+        include_archived = include_archived or self.action == 'enquired_again'
         if not include_archived:
             qs = qs.filter(is_archived=False)
         if self.action == 'list':
@@ -873,6 +875,37 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         # "Brought back" is its history row.
         if lead.action_id and lead.action.kind in actions.SETS_ASIDE:
             lead = actions.clear(lead, user=request.user, record=False)
+        return Response(LeadSerializer(lead, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=['post'], url_path='enquired-again')
+    def enquired_again(self, request, pk=None):
+        """The New lead form found this lead by phone: put the form on it (apps.lead.again).
+
+        Body: `updates` (lead fields, saved as an edit), `courses` with `source`
+        and `note` (a new enquiry each), `bring_back`. All of it is saved, or none.
+        """
+        from apps.lead import again
+
+        body = EnquiredAgainSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        user = request.user
+        if (data['updates'] or data['bring_back']) and not can(user, 'lead.change_lead'):
+            raise PermissionDenied("You don't have permission to change leads.")
+        if data['courses'] and not can(user, 'lead.add_leadcourseinterest'):
+            raise PermissionDenied("You don't have permission to add enquiries.")
+        lead = self.get_object()
+        with transaction.atomic():
+            if data['updates']:
+                edit = LeadSerializer(lead, data=data['updates'], partial=True, context=self.get_serializer_context())
+                edit.is_valid(raise_exception=True)
+                self.perform_update(edit)
+                lead = edit.instance
+            again.enquired_again(
+                lead, user=user, courses=data['courses'], source=data.get('source'),
+                note=data['note'], come_back=data['bring_back'],
+            )
+        lead = self.get_queryset().get(pk=lead.pk)
         return Response(LeadSerializer(lead, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=['post'], url_path='assign-me')
