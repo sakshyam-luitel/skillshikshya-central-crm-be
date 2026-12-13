@@ -402,7 +402,7 @@ class GlobalCallListTests(APITestCase):
             phone_number='9800000999',
             duration_seconds=30,
             created_by=self.counselor,
-            branch=other_branch,
+            branch=None,
         )
         other_user = User.objects.create_user(
             email='br@test.com', name='BR User', password='x',
