@@ -7,7 +7,9 @@ from django.utils.text import slugify
 from apps.workspace.models import Workspace
 
 # The setup a new workspace can copy, in copy order (a campaign needs its source).
-SETUP_MODELS = ['lead.LeadStatus', 'lead.LeadSource', 'lead.Campaign', 'lead.LeadPriority', 'lead.LeadTag']
+SETUP_MODELS = [
+    'lead.LeadStatus', 'lead.LeadSource', 'lead.Campaign', 'lead.LeadPriority', 'lead.LeadTag', 'lead.Sector',
+]
 
 # Rows that make a workspace "in use": it can't be removed while it has any.
 # Everything else that belongs to it (its setup, settings and logs) goes with it.
@@ -36,7 +38,7 @@ def unique_slug(name):
 
 
 def copy_setup(source, target):
-    """Copy statuses, sources, campaigns, priorities and tags from `source` to `target`."""
+    """Copy statuses, sources, campaigns, priorities, tags and sectors from `source` to `target`."""
     new_source_ids = {}
     for label in SETUP_MODELS:
         for row in _rows(label, source).order_by('pk'):

@@ -234,6 +234,29 @@ class LeadTag(models.Model):
         return self.name
 
 
+class Sector(models.Model):
+    """What kind of organization a B2B lead is: College, Bank, Tech company…
+
+    A pick list per workspace (Settings › Sectors). A sector in use can be
+    switched off but not deleted.
+    """
+
+    workspace = workspace_field()
+    objects = WorkspaceManager()
+
+    name = models.CharField(max_length=100)
+    position = models.PositiveSmallIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'lead_sectors'
+        ordering = ['position', 'name']
+
+    def __str__(self):
+        return self.name
+
+
 class Lead(models.Model):
     workspace = workspace_field()
     objects = WorkspaceManager()
@@ -336,6 +359,9 @@ class Lead(models.Model):
     )
     notes = models.TextField(null=True, blank=True)
     tags = models.ManyToManyField(LeadTag, blank=True, related_name='leads')
+    # B2B: the lead is an organization (full_name is its name).
+    sector = models.ForeignKey(Sector, on_delete=models.PROTECT, null=True, blank=True, related_name='leads')
+    website = models.CharField(max_length=255, blank=True, default='')
     is_converted = models.BooleanField(default=False)
     is_archived = models.BooleanField(default=False)
     is_deleted = models.BooleanField(default=False)
@@ -547,6 +573,10 @@ class LeadChange(models.Model):
         STUDENT_EDIT = 'stu_edit', 'Student details'
         # Put in the recycle bin: to_value says so. Restored: from_value says from where.
         BIN = 'bin', 'Recycle bin'
+        # A contact person of a B2B organization (apps.lead.contacts): added or
+        # removed (note the name, to_value 'Added' or 'Removed'), or edited
+        # (note '<name> · <field>', from and to the values as shown).
+        CONTACT = 'contact', 'Contact person'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)
@@ -1479,6 +1509,37 @@ class LeadCall(models.Model):
 
     def __str__(self):
         return f'{self.get_direction_display()} - {self.caller} ({self.call_timestamp})'
+
+
+class LeadContact(models.Model):
+    """A person at a B2B organization (the lead): who to call or email there.
+
+    Changes are kept in the lead's history (apps.lead.contacts).
+    """
+
+    objects = ByLead()
+
+    lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='contacts')
+    name = models.CharField(max_length=255)
+    designation = models.CharField(max_length=255, blank=True, default='')
+    phone = models.CharField(max_length=50, blank=True, default='')
+    email = models.EmailField(blank=True, default='')
+    # "Don't email": never sent bulk email, never picked as the organization's address.
+    no_email = models.BooleanField(default=False)
+    notes = models.TextField(blank=True, default='')
+    position = models.PositiveSmallIntegerField(default=0)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lead_contacts'
+        ordering = ['position', 'id']
+
+    def __str__(self):
+        return self.name
 
 
 class LeadSheetRow(models.Model):

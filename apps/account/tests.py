@@ -168,6 +168,10 @@ class DefaultRolesMigrationTests(APITestCase):
             # Roles that give certificates (change enrollments) can issue them early (course 0023).
             if ('lead', 'change_enrollment') in expected and 'intern' not in name.lower():
                 expected.add(('course', 'issue_early'))
+            # Each sector right went to the roles with the same lead source right (lead 0071).
+            for action in ('add', 'change', 'delete', 'view'):
+                if ('lead', f'{action}_leadsource') in expected:
+                    expected.add(('lead', f'{action}_sector'))
             got = set(
                 Group.objects.get(name=name).permissions.values_list('content_type__app_label', 'codename')
             )

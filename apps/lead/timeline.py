@@ -15,6 +15,7 @@ leads/{id}/emails/{email}/).
 """
 from apps.global_config.models import EmailLog
 from apps.invoices.models import Invoice
+from apps.lead import contacts
 from apps.lead.models import (
     EnquiryStageChange, EnrollmentHistory, FollowUp, LeadActivity, LeadCall, LeadChange,
     LeadDocument, Payment, ReminderLog, VoiceNote,
@@ -22,7 +23,7 @@ from apps.lead.models import (
 
 KINDS = [
     'lead', 'enquiry', 'call', 'note', 'follow_up', 'voice_note', 'enrollment', 'batch',
-    'money', 'teams', 'reminder', 'document', 'email',
+    'money', 'teams', 'reminder', 'document', 'email', 'contact',
 ]
 
 Action = EnrollmentHistory.Action
@@ -64,6 +65,8 @@ KIND_RIGHTS = {
     'money': 'lead.view_payment',
     'document': 'lead.view_leaddocument',
     'email': 'lead.view_lead',
+    # A B2B organization's contact people added, edited or removed.
+    'contact': 'lead.view_lead',
 }
 assert set(KIND_RIGHTS) == set(KINDS)
 
@@ -192,6 +195,38 @@ def _edit_items(changes):
     return items
 
 
+CONTACT_TITLES = {contacts.ADDED: 'Contact person added', contacts.REMOVED: 'Contact person removed'}
+
+
+def _contact_items(changes):
+    """A B2B organization's contact person rows (apps.lead.contacts): added and
+    removed one item each; the edits of one save as one item, the person's name
+    as detail and each field changed, old and new. `changes` come newest first."""
+    items, group, first = [], None, None
+    for c in changes:
+        # An edit's note is '<name> · <field>'; an added or removed row's is the name.
+        title = CONTACT_TITLES.get(c.to_value) if contacts.SEP not in c.note else None
+        if title:
+            items.append(_item('contact', c.pk, c.created_at, title, detail=c.note, by=_name(c.changed_by)))
+            group = None
+            continue
+        name, _, label = c.note.rpartition(contacts.SEP)
+        same = (
+            group is not None and group['detail'] == name and c.changed_by_id == first.changed_by_id
+            and abs((first.created_at - c.created_at).total_seconds()) < 2
+        )
+        if not same:
+            first = c
+            group = _item(
+                'contact', c.pk, c.created_at, 'Contact person edited',
+                detail=name, by=_name(c.changed_by), before={}, after={},
+            )
+            items.append(group)
+        group['before'][label] = c.from_value
+        group['after'][label] = c.to_value
+    return items
+
+
 def lead_timeline(lead):
     items = [
         _item(
@@ -205,10 +240,13 @@ def lead_timeline(lead):
         ),
     ]
 
-    edits = []
+    edits, contact_changes = [], []
     for c in LeadChange.objects.filter(lead=lead).select_related('changed_by'):
         if c.field in EDIT_TITLES:
             edits.append(c)
+            continue
+        if c.field == LeadChange.Field.CONTACT:
+            contact_changes.append(c)
             continue
         if c.field == LeadChange.Field.BIN:
             by = _name(c.changed_by)
@@ -266,6 +304,7 @@ def lead_timeline(lead):
             by=_name(c.changed_by), before={label: c.from_value}, after={label: c.to_value},
         ))
     items.extend(_edit_items(edits))
+    items.extend(_contact_items(contact_changes))
 
     for e in lead.course_interests.select_related('course', 'created_by', 'source'):
         items.append(_item(

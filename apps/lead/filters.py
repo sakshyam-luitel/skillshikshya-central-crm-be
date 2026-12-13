@@ -198,13 +198,14 @@ class LeadFilter(django_filters.FilterSet):
             'province': ['exact', 'in'],
             'city': ['exact', 'in'],
             'priority': ['exact'],
-            'status': ['exact', 'in'],
-            'assigned_counselor': ['exact'],
+            'status': ['exact', 'in', 'isnull'],
+            'assigned_counselor': ['exact', 'isnull'],
             'primary_course': ['exact'],
             'is_converted': ['exact'],
             'visited_office': ['exact'],
             'is_archived': ['exact'],
             'tags': ['exact'],
+            'sector': ['exact', 'in', 'isnull'],
         }
 
 

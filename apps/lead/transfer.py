@@ -6,7 +6,7 @@ setup values become the other workspace's ones:
 
 - status: the one of the same name, else that workspace's first open status;
 - source and tags: the ones of the same name, made there when missing;
-- campaign and priority: the ones of the same name, else none;
+- campaign, priority and sector: the ones of the same name, else none;
 - action (the lead's and its calls'): the same name, else the same kind, else none;
 - course: the one of the same name, else none. An enquiry keeps the course
   name as text.
@@ -28,7 +28,7 @@ from django.db.models import Q
 
 from apps.lead.models import (
     Campaign, Enrollment, FollowUp, Lead, LeadAction, LeadCall, LeadChange, LeadCourseInterest,
-    LeadPriority, LeadSource, LeadStatus, LeadTag,
+    LeadPriority, LeadSource, LeadStatus, LeadTag, Sector,
 )
 from apps.lead.services import ActionRefused
 from apps.workspace.access import open_workspace_ids
@@ -113,6 +113,9 @@ class _Twins:
     def priority(self, row):
         return self._once('priority', row, lambda r: self._named(LeadPriority, r.name))
 
+    def sector(self, row):
+        return self._once('sector', row, lambda r: self._named(Sector, r.name))
+
     def action(self, row):
         def find(r):
             same = LeadAction._base_manager.filter(workspace=self.workspace, name__iexact=r.name).first()
@@ -163,6 +166,7 @@ def transfer(lead, workspace, *, user, note, counselor=KEEP, twins=None):
     lead.source = twins.source(lead.source)
     lead.campaign = twins.campaign(lead.campaign)
     lead.priority = twins.priority(lead.priority)
+    lead.sector = twins.sector(lead.sector)
     lead.action = twins.action(lead.action)
     lead.primary_course = twins.course(lead.primary_course)
     lead.assigned_counselor = counselor
