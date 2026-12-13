@@ -696,6 +696,31 @@ class MarkDeadSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255)
 
 
+class EnquiredAgainSerializer(serializers.Serializer):
+    """Body of Enquired again (apps.lead.again): the New lead form, put on the lead it found.
+
+    `updates` holds the lead fields to save (apps.lead.again.FORM_FIELDS),
+    checked like an edit of the lead.
+    """
+
+    updates = serializers.DictField(required=False, default=dict)
+    # Each course is a new enquiry.
+    courses = serializers.PrimaryKeyRelatedField(queryset=Course.objects.all(), many=True, required=False, default=list)
+    source = serializers.PrimaryKeyRelatedField(
+        queryset=LeadSource.objects.all(), required=False, allow_null=True,
+    )
+    note = serializers.CharField(required=False, allow_blank=True, default='', max_length=2000)
+    bring_back = serializers.BooleanField(required=False, default=False)
+
+    def validate_updates(self, value):
+        from apps.lead.again import FORM_FIELDS
+
+        unknown = sorted(set(value) - set(FORM_FIELDS))
+        if unknown:
+            raise ValidationError(f"These can't be changed here: {', '.join(unknown)}.")
+        return value
+
+
 class TransferSerializer(serializers.Serializer):
     """Body of Transfer: move leads to another workspace (apps.lead.transfer).
 
@@ -1469,15 +1494,34 @@ class PhoneMatchSerializer(serializers.ModelSerializer):
     counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True, default=None)
     status_name = serializers.CharField(source='status.name', read_only=True, default=None)
     enquiries = PhoneMatchEnquirySerializer(source='course_interests', many=True, read_only=True)
+    state = serializers.SerializerMethodField()
 
     class Meta:
         model = Lead
+        # The form's own fields too: the New lead form offers to put what was typed on this lead.
         fields = [
-            'id', 'reference_number', 'full_name', 'phone', 'secondary_phone', 'email',
-            'counselor_name', 'status_name', 'is_converted',
-            'is_archived', 'created_at', 'enquiries',
+            'id', 'reference_number', 'full_name', 'username', 'phone', 'secondary_phone', 'email',
+            'address', 'landmark', 'heard_from', 'visited_office',
+            'assigned_counselor', 'counselor_name', 'status_name', 'is_converted',
+            'is_archived', 'state', 'created_at', 'enquiries',
         ]
         read_only_fields = fields
+
+    def get_state(self, obj):
+        """Where the lead is: student, archived, dead, not_interested, next_batch, ledger, new or responded."""
+        from apps.lead.ledger import on_ledger
+
+        if obj.is_converted:
+            return 'student'
+        if obj.is_archived:
+            return 'archived'
+        if obj.dead_at is not None:
+            return 'dead'
+        if obj.parked_as:
+            return obj.parked_as
+        if on_ledger(obj):
+            return 'ledger'
+        return 'responded' if obj.responded_at else 'new'
 
 
 
