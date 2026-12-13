@@ -1588,7 +1588,9 @@ class PhoneMatchSerializer(serializers.ModelSerializer):
         """Where the lead is: student, archived, dead, not_interested, next_batch, ledger, new or responded."""
         from apps.lead.ledger import on_ledger
 
-        if obj.is_converted:
+        from apps.lead.students import is_student
+
+        if is_student(obj):
             return 'student'
         if obj.is_archived:
             return 'archived'

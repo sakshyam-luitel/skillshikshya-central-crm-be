@@ -66,9 +66,11 @@ class RespondedTests(FlowTestCase):
         Lead.objects.filter(pk=self.lead.pk).update(is_converted=True)
         self.assertNotIn(self.lead.id, self._ids('false'))
 
-    def test_without_a_tab_the_list_still_has_students(self):
+    def test_without_a_tab_the_list_leaves_students_out(self):
         Lead.objects.filter(pk=self.lead.pk).update(is_converted=True)
         response = self.client.get('/api/leads/')
+        self.assertNotIn(self.lead.id, {row['id'] for row in response.data['results']})
+        response = self.client.get('/api/leads/', {'with_students': 'true'})
         self.assertIn(self.lead.id, {row['id'] for row in response.data['results']})
 
     def test_the_first_answer_is_kept(self):
