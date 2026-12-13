@@ -284,14 +284,86 @@ class GlobalCallListTests(APITestCase):
             created_by=self.counselor, branch=self.branch,
         )
         data = self.client.get('/api/calls/summary/').data
-        self.assertEqual(data, {
-            'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
-            'leads': 2, 'average_seconds': 110,
-        })
+        self.assertEqual(
+            {key: data[key] for key in (
+                'calls', 'talk_seconds', 'connected', 'connect_rate', 'inbound',
+                'outbound', 'whatsapp', 'leads', 'average_seconds',
+            )},
+            {
+                'calls': 3, 'talk_seconds': 330, 'connected': 2, 'connect_rate': 66.7,
+                'inbound': 1, 'outbound': 2, 'whatsapp': 0, 'leads': 2,
+                'average_seconds': 110,
+            },
+        )
+        self.assertEqual(sum(day['calls'] for day in data['calls_per_day']), 3)
+        self.assertEqual(data['top_callers'], [
+            {'caller_id': self.counselor.id, 'name': 'Counselor Nine', 'calls': 2},
+            {'caller_id': self.admin.id, 'name': 'Admin', 'calls': 1},
+        ])
         data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
         self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
+        self.assertEqual((data['connected'], data['connect_rate']), (1, 100.0))
+        self.assertEqual(
+            data['calls'],
+            self.client.get('/api/calls/', {'direction': 'inbound'}).data['count'],
+        )
         data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
-        self.assertEqual((data['calls'], data['average_seconds']), (0, 0))
+        self.assertEqual(
+            (data['calls'], data['average_seconds'], data['connected'], data['connect_rate']),
+            (0, 0, 0, 0),
+        )
+        self.assertEqual(data['calls_per_day'], [])
+        self.assertEqual(data['top_callers'], [])
+
+    def test_summary_groups_calls_by_nepal_calendar_day(self):
+        from datetime import datetime, timezone as dt_timezone
+        from apps.lead.models import LeadCall
+
+        # 23:00 in Nepal on March 1, while still March 1 in UTC.
+        call = LeadCall.objects.create(
+            lead=self.lead,
+            call_timestamp=datetime(2026, 3, 1, 17, 15, tzinfo=dt_timezone.utc),
+            direction='outbound',
+            caller='Counselor Nine',
+            phone_number='9811111111',
+            duration_seconds=0,
+            created_by=self.counselor,
+            branch=self.branch,
+        )
+        data = self.client.get('/api/calls/summary/', {
+            'date_from': '2026-03-01',
+            'date_to': '2026-03-01',
+        }).data
+        self.assertEqual(data['calls'], 1)
+        self.assertEqual(data['calls_per_day'], [{'date': '2026-03-01', 'calls': 1}])
+        self.assertEqual((data['connected'], data['connect_rate']), (0, 0))
+        self.assertEqual(data['top_callers'][0]['caller_id'], call.created_by_id)
+
+    def test_summary_limits_top_callers_to_ten(self):
+        from apps.lead.models import LeadCall
+
+        for index in range(11):
+            user = User.objects.create_user(
+                email=f'caller{index}@test.com',
+                name=f'Caller {index:02}',
+                password='pass',
+                is_staff=True,
+            )
+            LeadCall.objects.create(
+                lead=self.lead,
+                call_timestamp=self.recent_call.call_timestamp,
+                direction='outbound',
+                caller=str(user.id),
+                phone_number='9811111111',
+                duration_seconds=10,
+                created_by=user,
+                branch=self.branch,
+            )
+
+        data = self.client.get('/api/calls/summary/').data
+        self.assertEqual(len(data['top_callers']), 10)
+        self.assertEqual(data['top_callers'][0]['name'], 'Caller 00')
+        self.assertEqual(data['top_callers'][-1]['name'], 'Caller 09')
 
     def test_search(self):
         response = self.client.get('/api/calls/?search=Counselor Nine')

@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1187,18 +1188,40 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Metrics and breakdowns for the calls selected by the current filters."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
         totals = calls.aggregate(
             calls=Count('id'),
             talk_seconds=Coalesce(Sum('duration_seconds'), 0),
+            connected=Count('id', filter=Q(duration_seconds__gt=0)),
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
+            whatsapp=Count('id', filter=Q(direction=LeadCall.Direction.WHATSAPP)),
             leads=Count('lead', distinct=True),
         )
         totals['average_seconds'] = (
             round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
         )
+        totals['connect_rate'] = (
+            round(totals['connected'] * 100 / totals['calls'], 1) if totals['calls'] else 0
+        )
+        nepal_tz = ZoneInfo('Asia/Kathmandu')
+        totals['calls_per_day'] = [
+            {'date': row['day'].isoformat(), 'calls': row['calls']}
+            for row in calls.annotate(
+                day=TruncDate('call_timestamp', tzinfo=nepal_tz),
+            ).values('day').annotate(calls=Count('id')).order_by('day')
+        ]
+        totals['top_callers'] = [
+            {
+                'caller_id': row['created_by'],
+                'name': row['created_by__name'] or 'Unknown',
+                'calls': row['calls'],
+            }
+            for row in calls.values('created_by', 'created_by__name')
+            .annotate(calls=Count('id'))
+            .order_by('-calls', 'created_by__name', 'created_by')[:10]
+        ]
         return Response(totals)
 
     def get_permissions(self):

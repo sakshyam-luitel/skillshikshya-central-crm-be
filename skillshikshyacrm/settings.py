@@ -109,6 +109,9 @@ else:
 AUTH_COOKIE_SECURE = not DEBUG
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
+CSRF_TRUSTED_ORIGIN = [
+    "http://localhost:5173",
+]
 
 
 # Application definition
@@ -371,6 +374,8 @@ CORS_ALLOWED_ORIGINS = [
     'http://127.0.0.1:3000',
     'http://127.0.0.1:5173',
 ]
+
+
 
 if DEBUG:
     CORS_ALLOW_ALL_ORIGINS = True

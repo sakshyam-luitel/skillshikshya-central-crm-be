@@ -33,6 +33,32 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
 | `ordering` | `call_timestamp`, `duration_seconds`, `created_at` (prefix `-` for desc) |
 | `page` / `page_size` | Standard pagination |
 
+### Filtered summary — `GET /api/calls/summary/`
+
+Accepts the same filters as `GET /api/calls/` and returns metrics for those
+matching rows, regardless of pagination:
+
+```json
+{
+    "calls": 12,
+    "talk_seconds": 1840,
+    "connected": 10,
+    "connect_rate": 83.3,
+    "average_seconds": 153,
+    "inbound": 4,
+    "outbound": 7,
+    "whatsapp": 1,
+    "leads": 9,
+    "calls_per_day": [{"date": "2026-08-26", "calls": 12}],
+    "top_callers": [{"caller_id": 9, "name": "Shikhar", "calls": 8}]
+}
+```
+
+`connected` counts calls with `duration_seconds > 0`; `connect_rate` is the
+connected-call percentage. Daily buckets use `Asia/Kathmandu` calendar dates.
+`top_callers` ranks the users who logged the calls (`created_by`) by call count.
+When no calls match, metrics are zero and both breakdown arrays are empty.
+
 **Example response row:**
 ```json
 {
