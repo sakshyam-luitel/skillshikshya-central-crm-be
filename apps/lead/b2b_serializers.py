@@ -1,4 +1,4 @@
-"""Serializers of B2B part 2: mentors, visits, trainings, payments received and mentor costs."""
+"""Serializers of B2B: mentors, visits, trainings, payments received, mentor costs and expenses."""
 from decimal import Decimal
 
 from django.utils import timezone
@@ -7,8 +7,11 @@ from rest_framework.exceptions import ValidationError
 
 from apps.account.models import User
 from apps.lead import b2b_money
-from apps.lead.models import Lead, LeadContact, Mentor, MentorCost, PaymentAccount, Training, TrainingPayment, Visit
+from apps.lead.models import (
+    Expense, Lead, LeadContact, Mentor, MentorCost, PaymentAccount, Training, TrainingPayment, Visit,
+)
 from apps.workspace.access import open_workspace_ids
+from apps.workspace.context import current_workspace_id
 
 
 def _strip(value):
@@ -108,6 +111,8 @@ class VisitSerializer(CreateOnly, serializers.ModelSerializer):
         queryset=Training.objects.all(), allow_null=True, required=False,
     )
     training_title = serializers.CharField(source='training.title', read_only=True, default=None)
+    # Expenses linked to the visit (a rider's fuel...).
+    expense_total = serializers.SerializerMethodField()
     created_by_name = serializers.CharField(source='created_by.name', read_only=True, default=None)
 
     class Meta:
@@ -115,7 +120,7 @@ class VisitSerializer(CreateOnly, serializers.ModelSerializer):
         fields = [
             'id', 'lead', 'lead_name', 'lead_sector_name', 'date', 'kind', 'mode', 'contact', 'contact_name',
             'met', 'notes', 'team', 'team_names', 'riders', 'rider_names', 'training', 'training_title',
-            'created_by_name', 'created_at',
+            'expense_total', 'created_by_name', 'created_at',
         ]
         read_only_fields = ['created_at']
 
@@ -138,13 +143,16 @@ class VisitSerializer(CreateOnly, serializers.ModelSerializer):
     def get_rider_names(self, obj):
         return sorted(u.name for u in obj.riders.all())
 
+    def get_expense_total(self, obj):
+        return b2b_money.text(sum((e.amount for e in obj.expenses.all()), Decimal('0')))
+
 
 # ----------------------------------------------------------------- trainings
 
 
 MONEY_FIELDS = [
     'taxable', 'vat_amount', 'total', 'tds_expected', 'received', 'tds_deducted', 'settled', 'due',
-    'mentor_cost', 'mentor_paid', 'mentor_to_pay', 'in_house_estimate', 'margin',
+    'mentor_cost', 'mentor_paid', 'mentor_to_pay', 'in_house_estimate', 'expenses', 'expenses_to_pay', 'margin',
 ]
 
 
@@ -313,3 +321,85 @@ class MentorCostSerializer(CreateOnly, serializers.ModelSerializer):
         data['payable'] = b2b_money.text(payable)
         data['cost'] = b2b_money.text(cost)
         return data
+
+
+# ------------------------------------------------------------------ expenses
+
+
+class ExpenseSerializer(serializers.ModelSerializer):
+    """Money spent. On a training or a visit, the organization is theirs; all
+    three must agree. Paid with no day: paid on the expense's date. Back to
+    "to pay": no paid day."""
+
+    lead = serializers.PrimaryKeyRelatedField(
+        queryset=Lead.objects.filter(is_deleted=False), allow_null=True, required=False,
+    )
+    lead_name = serializers.CharField(source='lead.display_name', read_only=True, default=None)
+    training = serializers.PrimaryKeyRelatedField(
+        queryset=Training.objects.filter(lead__is_deleted=False), allow_null=True, required=False,
+    )
+    training_title = serializers.CharField(source='training.title', read_only=True, default=None)
+    visit = serializers.PrimaryKeyRelatedField(
+        queryset=Visit.objects.filter(lead__is_deleted=False), allow_null=True, required=False,
+    )
+    visit_date = serializers.DateField(source='visit.date', read_only=True, default=None)
+    spent_by = serializers.PrimaryKeyRelatedField(queryset=User.objects.all(), allow_null=True, required=False)
+    spent_by_name = serializers.CharField(source='spent_by.name', read_only=True, default=None)
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.all(), allow_null=True, required=False,
+    )
+    account_name = serializers.CharField(source='account.name', read_only=True, default=None)
+    category_label = serializers.CharField(source='get_category_display', read_only=True)
+    # Blank reaches validate_title, for its own message.
+    title = serializers.CharField(max_length=255, allow_blank=True)
+    created_by_name = serializers.CharField(source='created_by.name', read_only=True, default=None)
+
+    class Meta:
+        model = Expense
+        fields = [
+            'id', 'date', 'category', 'category_label', 'title', 'amount', 'lead', 'lead_name',
+            'training', 'training_title', 'visit', 'visit_date', 'vendor', 'spent_by', 'spent_by_name',
+            'status', 'paid_on', 'account', 'account_name', 'note', 'created_by_name', 'created_at',
+        ]
+        read_only_fields = ['created_at']
+
+    def validate_title(self, value):
+        value = _strip(value)
+        if not value:
+            raise ValidationError('Enter what it was for.')
+        return value
+
+    def validate_amount(self, value):
+        if value is None or value <= 0:
+            raise ValidationError('Enter the amount.')
+        return value
+
+    def validate_vendor(self, value):
+        return _strip(value)
+
+    def _final(self, attrs, name):
+        return attrs[name] if name in attrs else getattr(self.instance, name, None)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        lead = self._final(attrs, 'lead')
+        training = self._final(attrs, 'training')
+        visit = self._final(attrs, 'visit')
+        # The organization is the training's, else the visit's, when not given.
+        for row in (training, visit):
+            if lead is None and row is not None:
+                lead = row.lead
+        if lead is not None:
+            check_same_lead(training, lead, 'training', 'training')
+            check_same_lead(visit, lead, 'visit', 'visit')
+        attrs['lead'] = lead
+        if 'spent_by' in attrs:
+            check_person(attrs['spent_by'], 'spent_by', lead.workspace_id if lead else current_workspace_id())
+        status = self._final(attrs, 'status') or Expense.Status.PAID
+        if status == Expense.Status.PAID:
+            if self._final(attrs, 'paid_on') is None:
+                attrs['paid_on'] = self._final(attrs, 'date')
+        else:
+            attrs['paid_on'] = None
+        return attrs
+

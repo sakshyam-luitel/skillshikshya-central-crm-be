@@ -21,7 +21,8 @@ from apps.lead.views import (
 
 from apps.lead.export_views import LeadExportViewSet
 from apps.lead.b2b_views import (
-    MentorCostViewSet, MentorViewSet, TrainingPaymentViewSet, TrainingViewSet, VisitViewSet,
+    ExpenseViewSet, MentorCostViewSet, MentorViewSet, MoneySummaryView, TrainingPaymentViewSet, TrainingViewSet,
+    VisitViewSet,
 )
 
 router = DefaultRouter()
@@ -51,6 +52,7 @@ router.register(r'mentors', MentorViewSet)
 router.register(r'visits', VisitViewSet)
 router.register(r'trainings', TrainingViewSet)
 router.register(r'mentor-costs', MentorCostViewSet)
+router.register(r'expenses', ExpenseViewSet)
 
 lead_router = DefaultRouter()
 lead_router.register(r'calls', LeadCallViewSet, basename='lead-call')
@@ -72,6 +74,7 @@ enrollment_router.register(r'adjustments', AdjustmentViewSet, basename='enrollme
 enrollment_router.register(r'reminders', EnrollmentReminderViewSet, basename='enrollment-reminder')
 
 urlpatterns = [
+    path('money/summary/', MoneySummaryView.as_view(), name='money-summary'),
     path('my-new-leads/', my_new_leads, name='my-new-leads'),
     path('my-new-leads/got-it/', got_it, name='my-new-leads-got-it'),
     path('online-counseling/', counseling_summary, name='online-counseling'),

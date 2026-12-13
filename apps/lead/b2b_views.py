@@ -1,16 +1,19 @@
-"""B2B part 2: mentors, visits, trainings, payments received and mentor costs.
+"""B2B: mentors, visits, trainings, payments received, mentor costs, expenses
+and the money summary.
 
 Every list leaves out rows of organizations in the recycle bin. Each change to
-a visit, training or payment goes in the organization's history
+a visit, training, payment or expense goes in the organization's history
 (apps.lead.b2b_history), so the timeline shows who did what.
 """
 import re
+from datetime import date as Date, timedelta
 
 import django_filters
 from django.db import transaction
 from django.db.models import Count, DecimalField, F, Prefetch, Q, Sum, Value
 from django.db.models.functions import Coalesce, TruncDate
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import mixins, viewsets
 from rest_framework.decorators import action
@@ -18,15 +21,17 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, ReadRights, needs
 from apps.global_config.search import SearchFilter
 from apps.lead import b2b_history, b2b_money
 from apps.lead.b2b_serializers import (
-    MentorCostSerializer, MentorSerializer, TrainingPaymentSerializer, TrainingSerializer, VisitSerializer,
+    ExpenseSerializer, MentorCostSerializer, MentorSerializer, TrainingPaymentSerializer, TrainingSerializer,
+    VisitSerializer,
 )
-from apps.lead.models import Mentor, MentorCost, Training, TrainingPayment, Visit
+from apps.lead.models import Expense, Mentor, MentorCost, Training, TrainingPayment, Visit
 
 MONTH = re.compile(r'^(\d{4})-(\d{2})$')
 MONEY = DecimalField(max_digits=14, decimal_places=2)
@@ -128,7 +133,7 @@ class VisitViewSet(B2BViewSet):
     def get_queryset(self):
         return Visit.objects.filter(lead__is_deleted=False).select_related(
             'lead__sector', 'contact', 'training', 'created_by',
-        ).prefetch_related('team', 'riders')
+        ).prefetch_related('team', 'riders', 'expenses')
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -174,11 +179,11 @@ class VisitViewSet(B2BViewSet):
 
 
 def _trainings():
-    """Trainings with what their money needs: payments and mentor costs (with mentors)."""
+    """Trainings with what their money needs: payments, expenses and mentor costs (with mentors)."""
     return Training.objects.filter(lead__is_deleted=False).select_related(
         'lead', 'contact', 'owner', 'created_by',
     ).prefetch_related(
-        'payments', Prefetch('mentor_costs', queryset=MentorCost.objects.select_related('mentor')),
+        'payments', 'expenses', Prefetch('mentor_costs', queryset=MentorCost.objects.select_related('mentor')),
     ).annotate(
         visits_count=Count('visits', distinct=True),
         # The day a training counts on: its end, else its start, else when it was added.
@@ -326,3 +331,111 @@ class MentorCostViewSet(B2BViewSet):
     @action(detail=False, methods=['get'])
     def summary(self, request):
         return Response(b2b_money.costs_summary(self.filter_queryset(self.get_queryset())))
+
+
+# ------------------------------------------------------------------ expenses
+
+
+class ExpenseSummaryFilter(django_filters.FilterSet):
+    month = MonthFilter(field_name='date')
+    from_date = django_filters.DateFilter(field_name='date', lookup_expr='gte')
+    to_date = django_filters.DateFilter(field_name='date', lookup_expr='lte')
+
+    class Meta:
+        model = Expense
+        fields = ['category', 'lead', 'training', 'visit', 'spent_by']
+
+
+class ExpenseFilter(ExpenseSummaryFilter):
+    class Meta(ExpenseSummaryFilter.Meta):
+        fields = [*ExpenseSummaryFilter.Meta.fields, 'status']
+
+
+def _expenses():
+    """Expenses, leaving out those of organizations in the recycle bin."""
+    return Expense.objects.filter(Q(lead__isnull=True) | Q(lead__is_deleted=False))
+
+
+class ExpenseViewSet(B2BViewSet):
+    """Money spent, newest first: on an organization, a training, a visit, or
+    none. /summary/ adds them up with the same filters, status left out."""
+
+    read_perm = 'lead.view_expense'
+    queryset = Expense.objects.all()
+    serializer_class = ExpenseSerializer
+    search_fields = ['title', 'vendor', 'note', 'lead__full_name']
+    ordering_fields = ['date', 'amount', 'created_at', 'paid_on']
+    ordering = ['-date', '-id']
+
+    def get_queryset(self):
+        return _expenses().select_related('lead', 'training', 'visit', 'spent_by', 'account', 'created_by')
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        b2b_history.added('expense', serializer.save(created_by=self.request.user), self.request.user)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        before = b2b_history.snapshot('expense', serializer.instance)
+        b2b_history.edited('expense', serializer.save(), before, self.request.user)
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        b2b_history.removed('expense', instance, self.request.user)
+        instance.delete()
+
+    @property
+    def filterset_class(self):
+        # The summary counts both statuses, so the chips can show each.
+        return ExpenseSummaryFilter if self.action == 'summary' else ExpenseFilter
+
+    @action(detail=False, methods=['get'])
+    def summary(self, request):
+        expenses = self.filter_queryset(self.get_queryset())
+        return Response(b2b_money.expenses_summary(expenses, Expense.Category.values))
+
+
+# --------------------------------------------------------------------- money
+
+
+def _day(value, field):
+    try:
+        return Date.fromisoformat(value.strip())
+    except ValueError:
+        raise ValidationError({field: ['Use YYYY-MM-DD.']})
+
+
+def _period(params):
+    """(start, end, last_month) from ?month=YYYY-MM or ?from_date / ?to_date; none: all time."""
+    today = timezone.localdate()
+    month = (params.get('month') or '').strip()
+    if month:
+        found = MONTH.match(month)
+        if not found or not 1 <= int(found.group(2)) <= 12:
+            raise ValidationError({'month': ['Use YYYY-MM.']})
+        start = Date(int(found.group(1)), int(found.group(2)), 1)
+        return start, b2b_money._add_months(start, 1) - timedelta(days=1), start
+    start = _day(params['from_date'], 'from_date') if params.get('from_date') else None
+    end = _day(params['to_date'], 'to_date') if params.get('to_date') else None
+    if start and end and end < start:
+        raise ValidationError({'to_date': ["The end can't be before the start."]})
+    return start, end, (end or today).replace(day=1)
+
+
+class MoneySummaryView(ReadRights, APIView):
+    """GET /api/money/summary/: B2B money in and out for ?month=YYYY-MM (or
+    ?from_date / ?to_date, or all time), what is still owed, and 12 months."""
+
+    read_perm = 'lead.view_training'
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        start, end, last_month = _period(request.query_params)
+        payments = TrainingPayment.objects.filter(training__lead__is_deleted=False)
+        costs = MentorCost.objects.filter(training__lead__is_deleted=False).select_related('mentor')
+        return Response(b2b_money.money_summary(
+            start, end, last_month,
+            trainings=_trainings(), payments=payments, costs=costs, expenses=_expenses(),
+            categories=Expense.Category.values,
+        ))
+

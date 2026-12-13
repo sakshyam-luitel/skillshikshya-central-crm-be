@@ -22,7 +22,7 @@ from apps.invoices.models import Invoice
 from apps.lead import b2b_history, contacts
 from apps.lead.models import (
     EnquiryStageChange, EnrollmentHistory, FollowUp, LeadActivity, LeadCall, LeadChange,
-    LeadDocument, Payment, ReminderLog, TrainingPayment, Visit, VoiceNote,
+    Expense, LeadDocument, Payment, ReminderLog, TrainingPayment, Visit, VoiceNote,
 )
 
 KINDS = [
@@ -273,10 +273,12 @@ TRAINING_TITLES = {
     b2b_history.ADDED: 'Training added', b2b_history.REMOVED: 'Training removed', 'edited': 'Training edited',
 }
 PAYMENT_TITLES = {b2b_history.REMOVED: 'Payment removed', 'edited': 'Payment edited'}
+EXPENSE_TITLES = {b2b_history.REMOVED: 'Expense removed', 'edited': 'Expense edited'}
 B2B_CHANGES = {
     LeadChange.Field.VISIT: ('visit', VISIT_TITLES, set(b2b_history.VISIT_FIELDS.values())),
     LeadChange.Field.TRAINING: ('training', TRAINING_TITLES, set(b2b_history.TRAINING_FIELDS.values())),
     LeadChange.Field.TRAINING_PAYMENT: ('money', PAYMENT_TITLES, set(b2b_history.PAYMENT_FIELDS.values())),
+    LeadChange.Field.EXPENSE: ('money', EXPENSE_TITLES, set(b2b_history.EXPENSE_FIELDS.values())),
 }
 
 
@@ -312,6 +314,27 @@ def _training_payment_items(lead):
             by=_name(p.created_by), amount=str(p.amount),
         )
         for p in payments
+    ]
+
+
+def _expense_items(lead):
+    """One item per expense of the organization, on its date, with the amount."""
+    expenses = Expense._base_manager.filter(lead=lead).select_related('training', 'created_by')
+    return [
+        _item(
+            'money', f'expense-{e.pk}', _midday(e.date), 'Expense added',
+            detail=e.title, by=_name(e.created_by), amount=str(e.amount),
+            after={
+                'Date': e.date.isoformat(),
+                'Category': e.get_category_display(),
+                'Title': e.title,
+                'Amount': f'{e.amount:,.2f}',
+                'Vendor': e.vendor,
+                'Status': e.get_status_display(),
+                'Training': e.training.title if e.training_id else '',
+            },
+        )
+        for e in expenses
     ]
 
 
@@ -401,6 +424,7 @@ def lead_timeline(lead):
         items.extend(_b2b_items(b2b_changes[field], kind, titles, labels))
     items.extend(_visit_items(lead))
     items.extend(_training_payment_items(lead))
+    items.extend(_expense_items(lead))
 
     for e in lead.course_interests.select_related('course', 'created_by', 'source'):
         items.append(_item(

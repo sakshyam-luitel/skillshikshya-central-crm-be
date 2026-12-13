@@ -27,7 +27,7 @@ from apps.lead.models import (
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
     PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact,
-    Training, Visit,
+    Expense, Training, Visit,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
@@ -107,7 +107,8 @@ class PaymentAccountViewSet(ConfigViewSet):
         return super().get_permissions()
 
     def perform_destroy(self, instance):
-        if instance.payments.exists() or instance.training_payments.exists():
+        spent = Expense._base_manager.filter(account=instance).exists()
+        if instance.payments.exists() or instance.training_payments.exists() or spent:
             raise ValidationError({'detail': 'This account has payments. Move them to another account first.'})
         instance.delete()
 
