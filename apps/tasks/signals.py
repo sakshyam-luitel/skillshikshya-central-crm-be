@@ -2,10 +2,13 @@
 
 Tasks have no workspace, so these go to every workspace's browsers. Each
 browser fetches its list again with its own rights.
+
+A deleted file row (alone, or with its task) takes its file with it.
 """
 from django.db.models.signals import m2m_changed, post_delete, post_save
 
 from apps.live.events import note_change
+from apps.tasks import files
 from apps.tasks.models import (
     Task, TaskAssignee, TaskAttachment, TaskBucket, TaskChecklistItem, TaskComment, TaskLabel,
 )
@@ -39,6 +42,10 @@ def _people_changed(sender, instance, action, reverse, pk_set=None, **kwargs):
         note_change('task', instance.pk)
 
 
+def _attachment_deleted(sender, instance, **kwargs):
+    files.remove_after_commit(instance.file)
+
+
 def _config_saved(sender, instance, created, raw=False, **kwargs):
     if not raw:
         note_change('task_config', instance.pk, action='created' if created else 'updated')
@@ -58,3 +65,4 @@ for through in (Task.labels.through, Task.watchers.through):
 for model in CONFIG:
     post_save.connect(_config_saved, sender=model, dispatch_uid=f'tasks_live_config_saved_{model.__name__}')
     post_delete.connect(_config_deleted, sender=model, dispatch_uid=f'tasks_live_config_deleted_{model.__name__}')
+post_delete.connect(_attachment_deleted, sender=TaskAttachment, dispatch_uid='tasks_file_deleted')

@@ -181,7 +181,7 @@ class TaskComment(models.Model):
 
 
 class TaskAttachment(models.Model):
-    """A file on a task. `file` is the stored file's address (/api/files/<key>), as every upload."""
+    """A file on a task. `file` is its key in the media folder (apps.tasks.files)."""
 
     task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name='attachments')
     file = models.CharField(max_length=500)

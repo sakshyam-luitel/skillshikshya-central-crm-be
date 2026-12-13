@@ -1,10 +1,14 @@
 """The Bucket list: tasks shared by every workspace."""
 import contextlib
+import shutil
+import tempfile
 from datetime import date, datetime, time, timedelta
 from unittest import mock
 
 from django.core import mail
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -16,7 +20,7 @@ from apps.lead.timeline import lead_timeline
 from apps.live import events
 from apps.tasks import rights, services
 from apps.tasks import tasks as jobs
-from apps.tasks.models import Task, TaskAssignee, TaskBucket, TaskEvent, TaskLabel, TaskPrefs
+from apps.tasks.models import Task, TaskAssignee, TaskAttachment, TaskBucket, TaskEvent, TaskLabel, TaskPrefs
 from apps.workspace.models import Workspace
 
 Kind = TaskEvent.Kind
@@ -694,39 +698,98 @@ class EmailPrefTests(TaskTestCase):
 
 
 class AttachmentTests(TaskTestCase):
+    def setUp(self):
+        super().setUp()
+        media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media, ignore_errors=True)
+        override = override_settings(MEDIA_ROOT=media)
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def _upload(self, task, user, name='Quote.pdf', body=b'hello', content_type='application/pdf'):
+        self._as(user)
+        file = SimpleUploadedFile(name, body, content_type=content_type)
+        return self.client.post(f'/api/tasks/{task.pk}/attachments/', {'file': file}, format='multipart')
+
+    def _get(self, url):
+        """The reply, with the file read to the end (the test client then closes it)."""
+        reply = self.client.get(url)
+        reply.body = b''.join(reply.streaming_content) if reply.streaming else reply.content
+        return reply
+
     def test_a_file_too_large_is_refused(self):
         task = self._task(assignees=[self.mina])
-        self._as(self.mina)
-        big = SimpleUploadedFile('big.pdf', b'x' * (15 * 1024 * 1024 + 1), content_type='application/pdf')
-        with mock.patch('apps.global_config.utilities.r2_storage.upload_file_to_r2') as upload:
-            response = self.client.post(f'/api/tasks/{task.pk}/attachments/', {'file': big}, format='multipart')
+        response = self._upload(task, self.mina, 'big.pdf', b'x' * (15 * 1024 * 1024 + 1))
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data['file'], ['The file is larger than 15 MB.'])
-        upload.assert_not_called()
+        self.assertFalse(TaskAttachment.objects.exists())
+        self.assertFalse(default_storage.exists('tasks'))
+
+    def test_a_web_page_cannot_be_added(self):
+        task = self._task(assignees=[self.mina])
+        response = self._upload(task, self.mina, 'page.html', b'<script>alert(1)</script>', 'text/html')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['file'], ['This kind of file cannot be added.'])
 
     def test_a_file_is_kept_and_served_only_to_who_sees_the_task(self):
         task = self._task(assignees=[self.mina], watchers=[self.sita])
-        self._as(self.sita)
-        stored = {'key': 'tasks/2027/01/abc.pdf', 'url': '/api/files/tasks/2027/01/abc.pdf',
-                  'filename': 'abc.pdf', 'size': 5}
-        small = SimpleUploadedFile('Quote.pdf', b'hello', content_type='application/pdf')
-        with mock.patch('apps.global_config.utilities.r2_storage.upload_file_to_r2', return_value=stored):
-            response = self.client.post(f'/api/tasks/{task.pk}/attachments/', {'file': small}, format='multipart')
+        response = self._upload(task, self.sita)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['name'], 'Quote.pdf')
-        self.assertEqual(response.data['url'], 'http://testserver/api/files/tasks/2027/01/abc.pdf')
+        self.assertEqual(response.data['uploaded_by'], self.sita.pk)
         self.assertEqual(response.data['uploaded_by_name'], 'Sita')
-        addresses = [stored['url']]
-        self.assertTrue(rights.attachment_visible(self.boss, addresses))
-        self.assertFalse(rights.attachment_visible(self.ram, addresses))
-        self._as(self.ram)
-        self.assertEqual(self.client.get('/api/files/tasks/2027/01/abc.pdf').status_code, 404)
+        url = f'/api/tasks/{task.pk}/attachments/{response.data["id"]}/download/'
+        self.assertEqual(response.data['url'], f'http://testserver{url}')
+        key = TaskAttachment.objects.get(pk=response.data['id']).file
+        self.assertTrue(key.startswith(f'tasks/{task.pk}/') and key.endswith('.pdf'), key)
+        self.assertTrue(default_storage.exists(key))
 
-        self._as(self.mina)
-        url = f'/api/tasks/{task.pk}/attachments/{response.data["id"]}/'
-        self.assertEqual(self.client.delete(url).status_code, 403)
         self._as(self.boss)
-        self.assertEqual(self.client.delete(url).status_code, 204)
+        reply = self._get(url)
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.body, b'hello')
+        self.assertEqual(reply['Content-Type'], 'application/pdf')
+        self.assertTrue(reply['Content-Disposition'].startswith('inline'), reply['Content-Disposition'])
+        self.assertIn('Quote.pdf', reply['Content-Disposition'])
+        self.assertEqual(reply['X-Content-Type-Options'], 'nosniff')
+        self.assertTrue(self._get(f'{url}?download=1')['Content-Disposition'].startswith('attachment'))
+        self._as(self.ram)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+        row = f'/api/tasks/{task.pk}/attachments/{response.data["id"]}/'
+        self._as(self.mina)
+        self.assertEqual(self.client.delete(row).status_code, 403)
+        self._as(self.boss)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(row).status_code, 204)
+        self.assertFalse(default_storage.exists(key))
+
+    def test_other_kinds_are_always_downloaded(self):
+        task = self._task(assignees=[self.mina])
+        response = self._upload(task, self.mina, 'list.zip', b'PK', 'application/zip')
+        self.assertEqual(response.status_code, 201, response.data)
+        reply = self._get(f'/api/tasks/{task.pk}/attachments/{response.data["id"]}/download/')
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply['Content-Type'], 'application/octet-stream')
+        self.assertTrue(reply['Content-Disposition'].startswith('attachment'))
+        self.assertEqual(reply['Content-Security-Policy'], 'sandbox')
+
+    def test_deleting_the_task_removes_its_files(self):
+        task = self._task(assignees=[self.mina])
+        response = self._upload(task, self.mina)
+        key = TaskAttachment.objects.get(pk=response.data['id']).file
+        self._as(self.boss)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(f'/api/tasks/{task.pk}/').status_code, 204)
+        self.assertFalse(default_storage.exists(key))
+
+    def test_a_file_that_is_gone_is_a_404(self):
+        task = self._task(assignees=[self.mina])
+        response = self._upload(task, self.mina)
+        default_storage.delete(TaskAttachment.objects.get(pk=response.data['id']).file)
+        reply = self.client.get(f'/api/tasks/{task.pk}/attachments/{response.data["id"]}/download/')
+        self.assertEqual(reply.status_code, 404)
+        self.assertEqual(reply.data['detail'], 'This file is gone.')
 
 
 class AssigneeRowTests(TaskTestCase):

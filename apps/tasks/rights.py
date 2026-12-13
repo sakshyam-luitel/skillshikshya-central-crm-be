@@ -106,13 +106,3 @@ def check_fields(task, user, changed, watchers_before=None, watchers_after=None)
             return 'You can only take yourself off the watchers.'
         return None
     return NOT_YOURS
-
-
-def attachment_visible(user, addresses):
-    """True when the user can see a task that holds one of these file addresses (apps.global_config.views)."""
-    from apps.tasks.models import TaskAttachment
-
-    files = TaskAttachment.objects.filter(file__in=addresses)
-    if not files.exists():
-        return False
-    return visible_tasks(user).filter(pk__in=files.values('task_id')).exists()

@@ -1,5 +1,6 @@
 from django.db.models.functions import Lower
 from django.utils import timezone
+from django.urls import reverse
 from rest_framework import serializers
 
 from apps.account.models import User
@@ -170,13 +171,13 @@ class AttachmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TaskAttachment
-        fields = ['id', 'name', 'size', 'content_type', 'url', 'uploaded_by_name', 'created_at']
+        fields = ['id', 'name', 'size', 'content_type', 'url', 'uploaded_by', 'uploaded_by_name', 'created_at']
+        read_only_fields = fields
 
     def get_url(self, attachment):
+        path = reverse('task-attachment-download', kwargs={'task_pk': attachment.task_id, 'pk': attachment.pk})
         request = self.context.get('request')
-        if attachment.file.startswith('/') and request is not None:
-            return request.build_absolute_uri(attachment.file)
-        return attachment.file
+        return request.build_absolute_uri(path) if request is not None else path
 
     def get_uploaded_by_name(self, attachment):
         return _name(attachment.uploaded_by)

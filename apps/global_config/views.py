@@ -85,10 +85,7 @@ def _held_by_visible_record(request, key):
         records = apps.get_model(label).objects.filter(**{f'{field}__in': addresses})
         if records.exists():
             return True
-    # A file on a Bucket list task: for who can see the task.
-    from apps.tasks.rights import attachment_visible
-
-    return attachment_visible(user, addresses)
+    return False
 
 
 @api_view(['GET'])

@@ -10,7 +10,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -18,7 +18,7 @@ from rest_framework.response import Response
 from apps.account.models import User
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import OPEN, ReadRights
-from apps.tasks import history, notify, rights, services
+from apps.tasks import files, history, notify, rights, services
 from apps.tasks.models import (
     Task, TaskAssignee, TaskAttachment, TaskBucket, TaskChecklistItem, TaskComment, TaskEvent, TaskLabel,
     TaskPrefs,
@@ -30,15 +30,6 @@ from apps.tasks.serializers import (
 
 Kind = TaskEvent.Kind
 WRITE_METHODS = ['get', 'post', 'patch', 'delete', 'head', 'options']
-MAX_FILE = 15 * 1024 * 1024
-ALLOWED_FILES = {
-    'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf', 'text/csv', 'text/plain',
-    'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    'application/zip',
-}
 PRIORITY_RANK = Case(
     When(priority='urgent', then=Value(0)), When(priority='high', then=Value(1)),
     When(priority='normal', then=Value(2)), default=Value(3), output_field=IntegerField(),
@@ -481,26 +472,36 @@ class AttachmentViewSet(_InTask, mixins.ListModelMixin, mixins.CreateModelMixin,
         return self.task().attachments.select_related('uploaded_by')
 
     def create(self, request, *args, **kwargs):
-        from apps.global_config.utilities.r2_storage import upload_file_to_r2
-
         task = self.task()
         file = request.FILES.get('file')
         if not file:
             raise ValidationError({'file': ['Pick a file.']})
-        if file.size > MAX_FILE:
+        if file.size > files.MAX_FILE:
             raise ValidationError({'file': ['The file is larger than 15 MB.']})
-        if file.content_type not in ALLOWED_FILES:
+        if file.content_type not in files.ALLOWED_FILES:
             raise ValidationError({'file': ['This kind of file cannot be added.']})
-        now = timezone.now()
-        stored = upload_file_to_r2(file, folder=f'tasks/{now:%Y}/{now:%m}')
-        with transaction.atomic():
-            attachment = TaskAttachment.objects.create(
-                task=task, file=stored['url'], name=file.name[:255], size=file.size,
-                content_type=file.content_type or '', uploaded_by=request.user,
-            )
-            history.record(task, Kind.ATTACHMENT_ADDED, request.user, field='File', after=attachment.name)
-            services.touch(task)
+        key = files.save(file, task.pk)
+        try:
+            with transaction.atomic():
+                attachment = TaskAttachment.objects.create(
+                    task=task, file=key, name=file.name[:255], size=file.size,
+                    content_type=file.content_type or '', uploaded_by=request.user,
+                )
+                history.record(task, Kind.ATTACHMENT_ADDED, request.user, field='File', after=attachment.name)
+                services.touch(task)
+        except Exception:
+            files.remove(key)
+            raise
         return Response(self.get_serializer(attachment).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['get'])
+    def download(self, request, task_pk=None, pk=None):
+        """The file, for who can see the task. ?download=1 always saves it."""
+        attachment = self.get_object()
+        try:
+            return files.response(attachment, download=request.query_params.get('download') == '1')
+        except (FileNotFoundError, OSError):
+            raise NotFound('This file is gone.')
 
     @transaction.atomic
     def perform_destroy(self, attachment):
@@ -508,7 +509,7 @@ class AttachmentViewSet(_InTask, mixins.ListModelMixin, mixins.CreateModelMixin,
         if attachment.uploaded_by_id != user.pk and not rights.can_edit(self.task(), user):
             raise PermissionDenied('Only who added the file can remove it.')
         history.record(self.task(), Kind.ATTACHMENT_REMOVED, user, field='File', before=attachment.name)
-        attachment.delete()
+        attachment.delete()  # the file goes after the commit (apps.tasks.signals)
         services.touch(self.task())
 
 
