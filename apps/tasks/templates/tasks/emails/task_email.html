@@ -1,0 +1,11 @@
+{% extends "emails/base.html" %}
+{% block subject %}{{ title }}: {{ task_title }}{% endblock %}
+{% block preheader %}{{ intro }} {{ task_title }}{% endblock %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<p style="margin:0 0 12px;">Dear {{ user_name }},</p>
+<p style="margin:0;">{{ intro }}</p>
+{% include "emails/_details.html" with rows=rows %}
+{% include "emails/_button.html" with url=task_url label="Open task" %}
+{% endblock %}
+{% block signoff %}{{ org.name }} CRM{% endblock %}

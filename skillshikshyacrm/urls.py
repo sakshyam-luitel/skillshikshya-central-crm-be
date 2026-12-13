@@ -35,6 +35,7 @@ urlpatterns = [
     path('api/', include('apps.leadreport.urls')),
     path('api/', include('apps.orbitchat.urls')),
     path('api/', include('apps.student.urls')),
+    path('api/', include('apps.tasks.urls')),
     path('api/', include('apps.workspace.urls')),
     path('api/upload/', upload_file, name='upload_file'),
     path('api/public/lead-intake/', lead_intake, name='lead_intake'),

@@ -39,6 +39,16 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.lead.tasks.carry_over_missed_followups_task',
         'schedule': 300,
     },
+    # Bucket list: task reminders, and overdue notices (each once).
+    'send-task-reminders-every-5-minutes': {
+        'task': 'apps.tasks.tasks.send_task_reminders_task',
+        'schedule': 300,
+    },
+    # Bucket list morning summary in the bell: daily at UTC 03:15 == NPT 09:00.
+    'send-task-summary-daily': {
+        'task': 'apps.tasks.tasks.send_task_summary_task',
+        'schedule': crontab(hour=3, minute=15),
+    },
     # Payment reminders: daily at UTC 03:15 == NPT 09:00. Off until turned on
     # in Django Admin -> Lead -> Payment reminder settings.
     'send-payment-reminders-daily': {
@@ -139,6 +149,7 @@ INSTALLED_APPS = [
     'apps.orbitchat',
     'apps.workspace',
     'apps.student',
+    'apps.tasks',
 ]
 
 MIDDLEWARE = [

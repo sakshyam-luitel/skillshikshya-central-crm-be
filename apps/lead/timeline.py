@@ -18,6 +18,7 @@ from datetime import datetime, time
 from django.utils import timezone
 
 from apps.global_config.models import EmailLog
+from apps.global_config.permissions import OPEN
 from apps.invoices.models import Invoice
 from apps.lead import b2b_history, contacts
 from apps.lead.models import (
@@ -28,6 +29,7 @@ from apps.lead.models import (
 KINDS = [
     'lead', 'enquiry', 'call', 'note', 'follow_up', 'voice_note', 'enrollment', 'batch',
     'money', 'teams', 'reminder', 'document', 'email', 'contact', 'visit', 'training',
+    'task',
 ]
 
 Action = EnrollmentHistory.Action
@@ -74,6 +76,8 @@ KIND_RIGHTS = {
     # A B2B organization's visits, and the trainings sold to it.
     'visit': 'lead.view_visit',
     'training': 'lead.view_training',
+    # Bucket list tasks linked to the lead: each only to who can see that task.
+    'task': OPEN,
 }
 assert set(KIND_RIGHTS) == set(KINDS)
 
@@ -338,7 +342,31 @@ def _expense_items(lead):
     ]
 
 
-def lead_timeline(lead):
+def _task_items(lead, user):
+    """Bucket list tasks linked to the lead: added, and done. With no user, every task."""
+    from apps.tasks import history
+    from apps.tasks.models import Task
+    from apps.tasks.rights import visible_tasks
+
+    tasks = Task.objects.filter(lead=lead)
+    if user is not None:
+        tasks = visible_tasks(user, tasks)
+    items = []
+    for t in tasks.select_related('created_by', 'completed_by').prefetch_related('assignments__user'):
+        people = ', '.join(sorted(_name(a.user) or '' for a in t.assignments.all())) or 'Nobody'
+        items.append(_item(
+            'task', f'{t.pk}-added', t.created_at, 'Task added', detail=t.title, by=_name(t.created_by),
+            before={}, after={'Title': t.title, 'Assigned to': people, 'Due': history.due_text(t) or 'No deadline'},
+        ))
+        if t.completed_at:
+            items.append(_item(
+                'task', f'{t.pk}-done', t.completed_at, 'Task done', detail=t.title, by=_name(t.completed_by),
+            ))
+    return items
+
+
+def lead_timeline(lead, user=None):
+    """`user`: who reads it (tasks show only to who can see them)."""
     items = [
         _item(
             'lead', lead.pk, lead.created_at, 'Lead added',
@@ -558,6 +586,8 @@ def lead_timeline(lead):
             detail=_join(m.subject, f'To {m.to_email}' if m.to_email else '', m.error if m.status == 'failed' else ''),
             by=_name(m.created_by), email=m.pk,
         ))
+
+    items += _task_items(lead, user)
 
     items.sort(key=lambda i: i['at'], reverse=True)
     return items
